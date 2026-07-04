@@ -25,3 +25,6 @@ playwright-report/
 # Overpass response caches (regenerate via extract_route.py / extract_named_features.py).
 *_raw.json
 .smoke/
+
+# TIN water pipeline output (130+ MB; regenerate via `uv run ... python water_fetch.py`).
+/water_features.json
