@@ -613,6 +613,8 @@ def prepare_constraints(
     for tag, geoms in feature_sets:
         tag_lines: list[LineString] = []
         for g in geoms:
+            if g is None or g.is_empty:
+                continue
             clipped = g.intersection(clip_box)
             for line in _iter_lines(clipped):
                 if line.length < 0.05:
@@ -629,13 +631,26 @@ def prepare_constraints(
         }
 
     merged = shapely.union_all(all_lines)
+    # Snap to the `quant` lattice, then RE-NODE. Exact noding followed by
+    # coordinate rounding can nudge nearly-parallel chains into fresh
+    # crossings or exact vertex-on-segment incidences (observed as a Triangle
+    # Steiner-point assert on real data: two constraint copies of the same
+    # curve with different vertex spacing). set_precision alone is not enough:
+    # its valid_output mode does not node linework inside a MultiLineString
+    # (noding is not part of linestring validity), so a second noding pass via
+    # shapely.node() is required after the snap. Vertices created by that
+    # second pass are exact float intersections of lattice segments -- they
+    # are deterministic across tiles and must NOT be re-rounded (rounding
+    # them off-segment would reintroduce the same problem).
+    merged = shapely.set_precision(merged, quant)
+    merged = shapely.node(merged)
     chains = list(_iter_lines(merged))
 
     points: list[tuple[float, float]] = []
     point_index: dict[tuple[float, float], int] = {}
 
     def get_index(pt: tuple[float, float]) -> int:
-        key = (round(round(pt[0] / quant) * quant, 6), round(round(pt[1] / quant) * quant, 6))
+        key = (round(pt[0], 6), round(pt[1], 6))
         existing = point_index.get(key)
         if existing is not None:
             return existing
