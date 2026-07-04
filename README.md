@@ -163,6 +163,82 @@ uv run --with numpy --with rasterio --with requests --with shapely python <scrip
 The rendering code in this repository is otherwise free to copy and
 adapt. See `SPEC.md` for the full visual / aesthetic specification.
 
+## TIN wireframe viewer (experimental)
+
+A second, experimental front-end (`tin.html`) renders the terrain as a
+**non-regular triangulated irregular network (TIN)** instead of the regular
+grid used by `viewer.html`. Unlike the regular-grid mesh, a TIN can bend its
+triangle edges to match real features, which buys three things:
+
+- **Geometrically flat roads.** Every triangle inside a road's corridor
+  (class half-width × 1.1) shares the same smoothed longitudinal profile, so
+  the road is flat *across* its width by construction, not by shading trick —
+  cross-sections hold to within 0.05 m even on steep sidehill stretches.
+- **Carved water.** Lake shorelines are constraint edges (crisp, no sawtooth
+  boundary). Rivers and streams are carved channels: the water surface sits
+  below the surrounding bank, with explicit bank bands on both sides.
+- **Per-triangle materials.** Every triangle carries a material id (terrain,
+  one of 5 road classes, road bank, lake, river, stream, water bank), so
+  future shading can paint roads/water crisply with no extra lookup, and a
+  companion `footprints.bin` lets future tree/building placement reject
+  positions that fall inside a road or water polygon.
+
+`tin/` (the generated tiles) and `footprints.bin` are **generated on demand
+and never committed** to the repository — they're git-ignored, and rebuilding
+them from the DEM + OSM + water data is a local, offline step. `tin.html`
+itself detects a missing build and shows the exact commands to run instead of
+loading a blank page.
+
+### Generating tiles
+
+Two steps, from the repo root:
+
+```bash
+# 1. Fetch OSM inland water (lakes, rivers, streams) once; cached to water_raw.json / water_features.json.
+uv run --with numpy --with shapely --with pyproj --with requests python water_fetch.py
+
+# 2. Build the dev subset (Byrkjedal: a steep sidehill road + river valley + lakes, exercises every feature).
+uv run --with numpy --with rasterio --with shapely --with scipy --with triangle --with pyproj python tin_build.py --subset byrkjedal --levels 5 6
+```
+
+For a full-region build (all 7 LOD levels, ~2,400 z6 tiles — much longer than
+the subset), drop `--subset` and `--levels`:
+
+```bash
+uv run --with numpy --with rasterio --with shapely --with scipy --with triangle --with pyproj python tin_build.py
+```
+
+`⚠️` the `triangle` package (Shewchuk's Triangle CDT) is free for
+**non-commercial use only** — fine for this hobby project; see
+`docs/plans/2026-07-04-tin-wireframe/00-overview.md` for the swap-out plan if
+that ever matters.
+
+### Opening it
+
+```bash
+uv run serve.py
+```
+
+then open `/tin.html` on the printed URL (e.g.
+<http://localhost:8000/tin.html>) — same server as the main viewer, no extra
+setup. Wire mode is the default; the mode selector also offers fill and
+fill+wire.
+
+### Testing
+
+| Command | What it covers |
+| --- | --- |
+| `npm run test:tin` | Headless Playwright smoke test: loads `tin.html`, fetches tiles, draws at least one, checks for console errors. |
+| `uv run --with pytest --with numpy --with shapely --with scipy --with triangle --with rasterio --with pyproj pytest tests/test_tin_build.py -q` | Python unit tests for the tiler (tiling math, border lattice, TIN1/FPR1 round-trip, determinism) plus `@pytest.mark.subset` integration probes that only run once the Byrkjedal subset is built (road flatness, water carve depth, shoreline crispness, tile-border identity, footprints). |
+
+See `docs/plans/2026-07-04-tin-wireframe/` for the full design (00-overview.md
+is the single source of truth for constants/formats) and
+[`RESULTS.md`](docs/plans/2026-07-04-tin-wireframe/RESULTS.md) for the
+validation pass's actual numbers, screenshots, and known limitations —
+including two data findings the probes caught (a steep-terrain edge case in
+the water-carve-depth check, and a same-z tile-border crack source) that are
+left as documented, failing tests rather than silently patched over.
+
 ## Client development
 
 The browser client is split into ES modules under `src/client/` and is
