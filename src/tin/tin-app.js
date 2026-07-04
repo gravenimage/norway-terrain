@@ -13,6 +13,7 @@
 import { createFrustumCuller } from '../client/rendering/frustum-culler.js';
 import { ELEV_MAX } from '../client/core/constants.js';
 import { createTinMaterial } from './tin-material.js';
+import { createTinRoadGrid } from './tin-roadgrid.js';
 import { createTinSource } from './tin-source.js';
 import { createTinLodController } from './tin-lod.js';
 
@@ -134,9 +135,19 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   controls.zoomSpeed = 1.6;
   controls.update();
 
-  // Dev/e2e debug handle: the Playwright smoke test polls window.__tin.stats.
-  // Not part of any public API — do not depend on it from production code paths.
-  window.__tin = { stats: { drawn: 0, verts: 0, cacheSize: 0, fps: 0 } };
+  // Dev/e2e debug handle: the Playwright smoke test polls window.__tin.stats, and
+  // flyTo lets QA screenshot scripts jump the camera to known centred-world
+  // coordinates (e.g. a point on a specific road) without reverse-engineering
+  // MapControls' drag/zoom deltas. Not part of any public API — do not depend on
+  // it from production code paths.
+  window.__tin = {
+    stats: { drawn: 0, verts: 0, cacheSize: 0, fps: 0 },
+    flyTo(x, y, alt = 200, southOffset = 150) {
+      camera.position.set(x, y - southOffset, alt);
+      controls.target.set(x, y, 0);
+      controls.update();
+    },
+  };
 
   addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
@@ -162,8 +173,19 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     return;
   }
 
-  const material = createTinMaterial({ uExag: 1.4, uMode: 0 });
+  const material = createTinMaterial({ uExag: 1.4, uMode: 3 });
   const culler = createFrustumCuller(THREE);
+
+  // Shaded mode (mats 1-5) needs the same road grid/refs/cls lookup textures the old
+  // raster viewer builds from osm.bin, for lane-marking lateral position — see
+  // tin-roadgrid.js and 06-shaded-viewer.md (F1). Loading is async and best-effort:
+  // the uniform bundle starts as 1x1 dummy textures with uRoadReady=0 (plain asphalt,
+  // no markings) and the same objects are mutated in place once osm.bin parses, so
+  // merging them into material.uniforms now (by reference) is enough to pick up the
+  // live update with no further wiring.
+  const tinRoadGrid = createTinRoadGrid({ THREE });
+  Object.assign(material.uniforms, tinRoadGrid.uniforms);
+  tinRoadGrid.ready.catch((e) => console.warn('[tin] road grid failed to load', e));
 
   const tinSource = createTinSource({ material });
   const meta = await tinSource.metaReady;
