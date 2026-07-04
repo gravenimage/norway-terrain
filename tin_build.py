@@ -1129,6 +1129,34 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
         print(f"  WARNING tile ({z},{x},{y}): raised interior tol {tol:.2f} -> {cur_tol:.2f} m "
               f"({len(terrain_pts)} terrain pts, est {n_est})", flush=True)
 
+    # Keep interior points strictly INSIDE the tile by more than one uint16 xy
+    # quantum. Two failure modes both put per-tile-nondeterministic vertices
+    # onto the shared border (found by the E1 border-identity probe):
+    #  (1) points within half a quantum (~3 cm at z6) of the border QUANTIZE
+    #      onto it (qx = round((x-x0)/size*65535));
+    #  (2) feature points generated from GLOBAL geometry (lake/river interior
+    #      grids span the whole lake, road stations span the whole way) can lie
+    #      entirely OUTSIDE this tile -- they survive CDT as vertices and the
+    #      final np.clip(..., 0, 65535) CLAMPS them onto the border.
+    # The neighbour tile generates neither set identically, so shared-edge
+    # vertex sets diverged. Only the fixed border lattice and deterministic
+    # constraint crossings may contribute edge vertices.
+    edge_margin = size / 65535.0
+    def _keep_strict_interior(arr):
+        if not len(arr):
+            return np.asarray(arr, dtype=np.float64).reshape(0, 2), np.zeros(0, dtype=bool)
+        a = np.asarray(arr, dtype=np.float64).reshape(len(arr), -1)
+        keep = ((a[:, 0] > dem_x0 + edge_margin) & (a[:, 0] < dem_x1 - edge_margin)
+                & (a[:, 1] > dem_y0 + edge_margin) & (a[:, 1] < dem_y1 - edge_margin))
+        return a[keep], keep
+
+    terrain_pts, _ = _keep_strict_interior(terrain_pts)
+    if feature_pts:
+        fkeep_arr, fkeep = _keep_strict_interior(feature_pts)
+        feature_pts = [tuple(p) for p in fkeep_arr[:, :2]]
+        feature_prov = [p for p, k in zip(feature_prov, fkeep) if k]
+        feature_zhint = [p for p, k in zip(feature_zhint, fkeep) if k]
+
     # d) drop interior terrain points within 1.0 m of any constraint segment, or
     # inside any feature polygon -- features supply their own interior points.
     all_feature_polys = (corridor_polys + bank_polys + [d["poly"] for d in lake_defs]
@@ -1265,10 +1293,63 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
         idxs = np.where(water_mask)[0]
         z_final[idxs] = np.minimum(z_final[idxs], z_dem_all[idxs] - 0.1)
 
+    # --- deterministic border z ---
+    # Vertices ON a tile edge are shared with the neighbour, but their
+    # provenance is per-tile: dedupe-collision winners and noded-chain
+    # ownership legitimately differ across the seam (observed multi-metre
+    # z-gaps at matched (x,y) where features weave along a border). Override
+    # z for every edge vertex with a provenance-INDEPENDENT rule evaluated
+    # from global feature data at that position -- both tiles compute the
+    # same inputs, so the seam agrees by construction:
+    #   corridor -> road profile; stream/river water -> carved profile
+    #   (clamped under DEM); lake -> level; otherwise DEM.
+    on_border = ((np.abs(xs_all - dem_x0) <= edge_margin) | (np.abs(xs_all - dem_x1) <= edge_margin)
+                 | (np.abs(ys_all - dem_y0) <= edge_margin) | (np.abs(ys_all - dem_y1) <= edge_margin))
+    b_idxs = np.where(on_border)[0]
+    if len(b_idxs):
+        # Membership buffer must exceed the 1 cm constraint snap + any float
+        # slop, or a vertex ON a feature boundary can fall outside its own
+        # feature and take DEM z (seen as a stream-edge border vertex sitting
+        # exactly at DEM level). One xy quantum is comfortably past both.
+        corridor_union_tile = unary_union(corridor_polys).buffer(edge_margin) if corridor_polys else None
+        water_polys_tile = ([d["poly"] for d in river_defs]
+                            + [s["water_poly"] for s in stream_defs])
+        water_union_tile = unary_union(water_polys_tile).buffer(edge_margin) if water_polys_tile else None
+        lake_union_tile = unary_union([d["poly"] for d in lake_defs]).buffer(edge_margin) if lake_defs else None
+        bx, by = xs_all[b_idxs], ys_all[b_idxs]
+        in_corr = shapely.contains_xy(corridor_union_tile, bx, by) if corridor_union_tile is not None else np.zeros(len(b_idxs), dtype=bool)
+        in_water = shapely.contains_xy(water_union_tile, bx, by) if water_union_tile is not None else np.zeros(len(b_idxs), dtype=bool)
+        in_lake = shapely.contains_xy(lake_union_tile, bx, by) if lake_union_tile is not None else np.zeros(len(b_idxs), dtype=bool)
+        for k, i in enumerate(b_idxs):
+            if in_corr[k]:
+                z_final[i] = z_road_all[i]
+            elif in_water[k]:
+                z_final[i] = min(z_water_all[i], z_dem_all[i] - 0.1)
+            elif in_lake[k]:
+                z_final[i] = nearest_lake_level(xs_all[i], ys_all[i])
+            else:
+                z_final[i] = z_dem_all[i]
+
     # --- g) materials ---
     cxs = (out_verts[tris[:, 0], 0] + out_verts[tris[:, 1], 0] + out_verts[tris[:, 2], 0]) / 3.0
     cys = (out_verts[tris[:, 0], 1] + out_verts[tris[:, 1], 1] + out_verts[tris[:, 2], 1]) / 3.0
     mat = classify_materials_bulk(lctx, cxs, cys)
+
+    # Material-consistency pass for water: on tight bends the healed
+    # self-intersecting bank offset can put a bank_top chain (DEM z) inside
+    # the water band, so a river/stream triangle can pick up a corner poking
+    # up to raw DEM (observed 0.3-1.9 m above the carved surface). Pull every
+    # corner of a water-material triangle down to the carved water surface.
+    # Border vertices are excluded -- the deterministic border-z rule above
+    # must stay authoritative for cross-tile agreement.
+    water_tris = (mat == MAT_WATER_RIVER) | (mat == MAT_WATER_STREAM)
+    if water_tris.any():
+        wverts = np.unique(tris[water_tris].ravel())
+        wverts = wverts[~on_border[wverts]]
+        if len(wverts):
+            carved = np.minimum(z_water_all[wverts], z_dem_all[wverts] - 0.1)
+            ok = np.isfinite(carved)
+            z_final[wverts[ok]] = np.minimum(z_final[wverts[ok]], carved[ok])
 
     # CCW winding fix
     p0 = out_verts[tris[:, 0]]

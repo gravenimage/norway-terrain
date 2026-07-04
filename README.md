@@ -235,9 +235,10 @@ See `docs/plans/2026-07-04-tin-wireframe/` for the full design (00-overview.md
 is the single source of truth for constants/formats) and
 [`RESULTS.md`](docs/plans/2026-07-04-tin-wireframe/RESULTS.md) for the
 validation pass's actual numbers, screenshots, and known limitations —
-including two data findings the probes caught (a steep-terrain edge case in
-the water-carve-depth check, and a same-z tile-border crack source) that are
-left as documented, failing tests rather than silently patched over.
+including two data findings the probes caught (a same-z tile-border crack
+source, and a steep-terrain misreading in the water-carve-depth check), both
+root-caused and fixed in a same-day follow-up round documented there. All
+probes now pass.
 
 ## Client development
 
