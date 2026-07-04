@@ -50,4 +50,28 @@ test('TIN viewer loads, fetches tiles, and draws at least one', async (t) => {
     [],
     'TIN viewer should not emit unexpected console errors',
   );
+
+  // Cycle the mode <select> through all four render modes (wire/fill/fill+wire/
+  // shaded — see tin.html's #mode options and tin-material.js's uMode values 0-3).
+  // Exercises F1's shaded-mode material path (and the road-grid/building/tree
+  // uniforms wired into it) end-to-end in the same headless smoke pass, rather
+  // than adding a separate Playwright test file for one extra assertion.
+  const modeValues = ['0', '1', '2', '3'];
+  for (const value of modeValues) {
+    await page.selectOption('#mode', value);
+    // Two rAF ticks are enough for the mode uniform to take effect and the next
+    // LOD/render pass to run; the animate() loop in tin-app.js runs every frame.
+    await page.evaluate(() => new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    }));
+
+    const drawnAfterMode = await page.evaluate(() => window.__tin.stats.drawn);
+    assert.ok(drawnAfterMode > 0, `stats.drawn should stay > 0 after switching to mode ${value}`);
+  }
+
+  assert.deepEqual(
+    unexpectedConsoleMessages(consoleMessages),
+    [],
+    'TIN viewer should not emit unexpected console errors after cycling render modes',
+  );
 });
