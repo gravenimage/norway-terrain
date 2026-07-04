@@ -191,3 +191,31 @@ test('dedupeCover keeps sibling tiles at the same z that share no ancestor relat
   const kept = dedupeCover(candidates);
   assert.deepEqual(kept, candidates);
 });
+
+test('seedTiles returns the z0 root for a full-region index', async () => {
+  const { parseAvailability, seedTiles } = await import('../src/tin/tin-lod.js');
+  const availability = parseAvailability({ 0: ['0_0'], 1: ['0_0', '1_0'] });
+  assert.deepEqual(seedTiles(availability), [[0, 0, 0]]);
+});
+
+test('seedTiles seeds from the shallowest populated level for a sparse subset index', async () => {
+  const { parseAvailability, seedTiles } = await import('../src/tin/tin-lod.js');
+  const availability = parseAvailability({ 5: ['9_17', '10_18'], 6: ['18_34'] });
+  const seeds = seedTiles(availability).sort((a, b) => a[1] - b[1]);
+  assert.deepEqual(seeds, [[5, 9, 17], [5, 10, 18]]);
+});
+
+test('computeDesiredSet with sparse seeds desires subset tiles without a z0 root', async () => {
+  const { parseAvailability, hasTile, seedTiles, computeDesiredSet } = await import('../src/tin/tin-lod.js');
+  const availability = parseAvailability({ 5: ['9_17'] });
+  const desired = computeDesiredSet({
+    maxZ: 6,
+    hasTileFn: (z, x, y) => hasTile(availability, z, x, y),
+    tileBoundsFn: () => ({ xmin: 0, ymin: 0, xmax: 100, ymax: 100, size: 100 }),
+    inFrustumFn: () => true,
+    projectedSizePxFn: () => 100,
+    ssePx: 3,
+    seeds: seedTiles(availability),
+  });
+  assert.deepEqual(desired, [{ z: 5, x: 9, y: 17 }]);
+});

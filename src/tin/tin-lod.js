@@ -85,7 +85,7 @@ const REF_DENOM = 64;
  * the index by construction ... if a child is absent, the parent stays desired"). This
  * guarantees refinement never opens a hole for a missing child quadrant.
  */
-export function computeDesiredSet({ maxZ, hasTileFn, tileBoundsFn, inFrustumFn, projectedSizePxFn, ssePx }) {
+export function computeDesiredSet({ maxZ, hasTileFn, tileBoundsFn, inFrustumFn, projectedSizePxFn, ssePx, seeds = [[0, 0, 0]] }) {
   const desired = [];
 
   function visit(z, x, y) {
@@ -108,8 +108,26 @@ export function computeDesiredSet({ maxZ, hasTileFn, tileBoundsFn, inFrustumFn, 
     desired.push({ z, x, y });
   }
 
-  visit(0, 0, 0);
+  for (const [z, x, y] of seeds) visit(z, x, y);
   return desired;
+}
+
+/**
+ * Traversal seeds for a possibly-sparse availability index. A full-region build
+ * contains the z0 root and the default [[0,0,0]] seed works; a subset build (e.g.
+ * `tin_build.py --subset byrkjedal --levels 5 6`) has NO low-z tiles, so traversal
+ * must start from every tile of the shallowest populated level instead — otherwise
+ * visit(0,0,0) bails at the availability gate and nothing is ever requested.
+ */
+export function seedTiles(availability) {
+  if (hasTile(availability, 0, 0, 0)) return [[0, 0, 0]];
+  const zs = [...availability.keys()].filter((z) => availability.get(z).size > 0);
+  if (!zs.length) return [];
+  const minZ = Math.min(...zs);
+  return [...availability.get(minZ)].map((key) => {
+    const [x, y] = key.split('_').map(Number);
+    return [minZ, x, y];
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -201,6 +219,7 @@ export function createTinLodController({
   elevMax,
 }) {
   const availability = parseAvailability(meta.tiles);
+  const seeds = seedTiles(availability);
   const rootMeta = { rootX: meta.rootX, rootY: meta.rootY, rootSize: meta.rootSize };
 
   let visibleMeshes = [];
@@ -257,6 +276,7 @@ export function createTinLodController({
       inFrustumFn: inFrustum,
       projectedSizePxFn: projSize,
       ssePx,
+      seeds,
     });
 
     const candidates = resolveCandidates(desired, {
