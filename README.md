@@ -179,9 +179,28 @@ triangle edges to match real features, which buys three things:
   below the surrounding bank, with explicit bank bands on both sides.
 - **Per-triangle materials.** Every triangle carries a material id (terrain,
   one of 5 road classes, road bank, lake, river, stream, water bank), so
-  future shading can paint roads/water crisply with no extra lookup, and a
-  companion `footprints.bin` lets future tree/building placement reject
-  positions that fall inside a road or water polygon.
+  shading paints roads/water crisply with no extra lookup, and a companion
+  `footprints.bin` lets tree/building placement reject positions that fall
+  inside a road or water polygon.
+
+**Shaded mode** (the default; wire and fill/fill+wire are still available
+from the mode selector) ports the old raster viewer's terrain palette
+(elevation ramp, slope-based rock/snow, lambert + fog) onto the TIN, using
+fragment-derivative normals so it responds live to the exaggeration slider.
+Roads are painted with Norwegian-standard markings (yellow centre line,
+white edge lines, gravel shoulders) driven by the same road grid the old
+viewer builds from `osm.bin`. **Buildings** and **trees** render as
+instanced meshes (per-8 km cells for buildings, lazily-built per-4 km cells
+for trees) with their own toggle checkboxes and range sliders, and both
+skip/cull any instance that falls inside a road or water footprint polygon
+from `footprints.bin`. See
+[`RESULTS.md`](docs/plans/2026-07-04-tin-wireframe/RESULTS.md)'s "Package F"
+section for the full writeup, screenshots, and simplifications (solid
+centre line, single carriageway per class, no canopy far-forest). One
+caveat worth calling out here: `footprints.bin` currently only covers the
+Byrkjedal dev subset, so outside that area buildings/trees (whole-Rogaland
+assets) render without footprint culling over whatever terrain has been
+built there.
 
 `tin/` (the generated tiles) and `footprints.bin` are **generated on demand
 and never committed** to the repository — they're git-ignored, and rebuilding
@@ -221,14 +240,14 @@ uv run serve.py
 
 then open `/tin.html` on the printed URL (e.g.
 <http://localhost:8000/tin.html>) — same server as the main viewer, no extra
-setup. Wire mode is the default; the mode selector also offers fill and
-fill+wire.
+setup. Shaded mode is the default; the mode selector also offers wire,
+fill, and fill+wire.
 
 ### Testing
 
 | Command | What it covers |
 | --- | --- |
-| `npm run test:tin` | Headless Playwright smoke test: loads `tin.html`, fetches tiles, draws at least one, checks for console errors. |
+| `npm run test:tin` | Headless Playwright smoke test: loads `tin.html`, fetches tiles, draws at least one, cycles the mode selector through all four render modes, checks for console errors throughout. |
 | `uv run --with pytest --with numpy --with shapely --with scipy --with triangle --with rasterio --with pyproj pytest tests/test_tin_build.py -q` | Python unit tests for the tiler (tiling math, border lattice, TIN1/FPR1 round-trip, determinism) plus `@pytest.mark.subset` integration probes that only run once the Byrkjedal subset is built (road flatness, water carve depth, shoreline crispness, tile-border identity, footprints). |
 
 See `docs/plans/2026-07-04-tin-wireframe/` for the full design (00-overview.md

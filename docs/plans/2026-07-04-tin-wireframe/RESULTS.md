@@ -278,3 +278,140 @@ uv run --with pytest --with numpy --with shapely --with scipy --with triangle --
 Final result after the post-validation fix round: `test:tin` green; the
 pytest suite is **16 passed, 0 failed** (the two former failures are fixed
 in the pipeline / re-specified as documented in sections 2 and 4).
+
+## Package F — shaded viewer, buildings, trees
+
+Run 2026-07-04, same day and same Byrkjedal dev subset as Package E, against
+`06-shaded-viewer.md`'s three work packages (F1 shaded terrain + marked
+roads, F2 buildings + trees, F3 this validation/docs pass).
+
+### What shipped
+
+**F1 — shaded mode + realistic road markings** (`aaab558f`, default mode is
+now `shaded`; wire/fill/fill+wire remain selectable):
+- Ported the fragment palette from `src/client/shaders/terrain-shader.js`
+  onto the TIN: the 5-stop elevation ramp, bare-granite slope mix, snow
+  above ~380-470 m on gentle slopes, lambert shading with fog, and sea
+  colour for near-z=0 near-flat triangles — using normals from fragment
+  derivatives (`dFdx`/`dFdy` on the exaggerated world position) rather than
+  a baked flat-normal attribute, so the normal responds live to the exag
+  slider.
+- Per-material colouring for the non-terrain material ids: lake/river/stream
+  fills with a cheap grazing-angle brightening, water-bank wet gravel
+  blended with terrain, and mat 255 skirts painted with the terrain palette
+  in shaded mode (still hidden in wire mode).
+- `src/tin/tin-roadgrid.js` lifts the old raster viewer's road grid/refs/cls
+  DataTexture builder from `src/client/overlays/roads.js` (byte-identical
+  layout) so the existing `road-mask-glsl.js` distance helpers work
+  unmodified; the shaded fragment shader uses them to paint per-class
+  asphalt, a yellow centre line, white edge lines, and a gravel-shoulder
+  blend, with per-metre grain lifted from the old terrain shader.
+- **Data finding**: the plan doc guessed Fv450 would be `highway=tertiary`
+  (no centre line, per the design's own rule). It is actually
+  `highway=primary` in OSM — confirmed by reading `osm.bin`'s class groups
+  directly — so it gets the yellow centre line like the other classed
+  roads. Verified by sampling all 184 of 184 `byrkjedal.bin` route points
+  against the built road grid: every one resolves to class `primary`.
+
+**F2 — buildings + footprint-culled trees** (`bcabfc7`):
+- `src/tin/tin-buildings.js`: one instanced mesh per ~8 km cell (reusing the
+  old app's `parseBuildingsBuffer`, `makeHouseGeometry`, PAL/roof colour
+  tables, and `building-shader.js` material), instance z sunk 1 m below the
+  TIN surface (covers the up-to-0.75 m z6 tolerance plus the house
+  geometry's lack of a below-ground base), any building whose centre falls
+  inside a footprints.bin road/water polygon skipped at load.
+- `src/tin/tin-trees.js`: one instanced tree per forest-parse seed (no
+  16x sub-tree expansion, no canopy far-mesh — see Simplifications), built
+  lazily per 4 km cell as the camera comes within range (default 8 km,
+  slider to 20 km), LRU-disposed beyond 40 live cells; `src/tin/tin-footprints.js`
+  (new FPR1 parser + `blockedAt(x, y)` even-odd point-in-polygon query, unit
+  tested in `tests-js/tin-footprints.test.mjs`) drops seeds landing on a
+  road or water polygon at cell-build time.
+- UI: `showBld`/`showTrees` checkboxes and range sliders (building default
+  22 km, tree default 8 km) in `tin.html`; HUD gained building/tree counts.
+- **QA observed** (this run, same subset build as Package E): 414,201
+  buildings kept / 15 skipped (footprint-blocked) across 447 cells; ~22,500-
+  72,000 live tree instances depending on camera range/zoom (varies because
+  trees are lazily built per visible cell — the smoke-test/screenshot runs
+  above show `29,356` to `72,372` live instances out of 4,120,464 parsed
+  seeds); 300-340 seeds footprint-dropped near Byrkjedal during earlier F2
+  QA.
+
+**F3 — this package** (validation + docs, commits below):
+- Three shaded-mode screenshots, all 1280×720, captured with a throwaway
+  Playwright script driving `tin.html` via `serve.py` (deleted before
+  commit, per F3's own instructions) and a debug `window.__tin.flyTo(x, y,
+  alt, southOffset)` hook already present in `tin-app.js` for deterministic
+  camera placement:
+  - `tin-shaded-overview.png` — default camera load, shaded mode: the
+    green→heath→rock→snow elevation ramp across several ridgelines, a chain
+    of lakes, and the Fv450 corridor's yellow centre line visible at bottom
+    left.
+  - `tin-shaded-road.png` — a low oblique flyover of a near-straight
+    mid-corridor Fv450 stretch (~(-35945, -14083) in centred pipeline
+    coordinates) hugging a lakeshore: dark asphalt, yellow centre line, the
+    rock-cut road bank on the uphill side, forest and lake on the downhill
+    side.
+  - `tin-shaded-village.png` — Byrkjedal village (~(-51345, -20076)):
+    falu-red-roofed houses along the shore road, trees among and around the
+    buildings, the road's yellow centre line running through, and the
+    adjacent lake filling the lower half of the frame.
+  - All three were visually reviewed (not just generated) before being
+    committed — earlier low-altitude camera placements landed the camera
+    embedded in terrain (black frames) or too far out for markings to read;
+    the committed shots are the verified-good take after iterating on
+    `flyTo`'s altitude/south-offset.
+- `tests-js/tin-smoke.test.mjs` extended: after the existing `drawn > 0`
+  assertion, the test now drives the `#mode` `<select>` through all four
+  values (`wire`/`fill`/`fill+wire`/`shaded`), waiting two animation frames
+  between switches, and asserts `stats.drawn` stays `> 0` and no new
+  `pageerror`/console-error accumulates after cycling every mode. Green:
+  `node --test tests-js/tin-smoke.test.mjs` → 1 passed, 0 failed.
+
+### Simplifications (documented, not built)
+
+- **Solid centre line, not dashed.** Painting a dash pattern needs an
+  along-road coordinate the road grid doesn't carry; a solid line reads
+  correctly from ~50 m and up but doesn't animate/dash up close.
+- **Single carriageway for every road class.** E39's Stavanger–Sandnes
+  stretch is a real 4-lane divided motorway, but the corridor in this data
+  is modelled as one flat corridor per class, same as trunk/primary/etc.
+- **No canopy far-forest mesh.** The old app's 16-sub-tree-per-seed
+  expansion and Web Worker canopy mesh are out of scope; the TIN renders
+  one instanced tree per seed and relies on lazy per-cell building + LRU
+  eviction to keep the live instance count bounded instead.
+- **No amenities, labels, or kommune-boundary rendering** in the TIN viewer
+  (all present in the old raster viewer; out of scope per `06-shaded-viewer.md`'s
+  "Out of scope" list).
+- **`footprints.bin` is subset-only right now.** It only covers the
+  Byrkjedal dev-subset bbox (it was built alongside the `--subset byrkjedal`
+  TIN tiles). Buildings and trees, by contrast, are whole-Rogaland assets
+  (`buildings.bin`/`forest.bin` are full-region files) — so outside the
+  Byrkjedal subset bbox they will load and render (with no footprint
+  culling, since no footprint cells exist there) over terrain that doesn't
+  exist yet, because no TIN tiles are built for those areas either. Running
+  the full-region `tin_build.py` (no `--subset`) regenerates `footprints.bin`
+  with full coverage and resolves this.
+
+### Road-marking sources
+
+Encoded from official Norwegian traffic-marking standards and route
+documentation, not from direct photo inspection (a browser-based photo
+check was unavailable this session):
+- Statens vegvesen / skiltforskriften — traffic rules along the road
+  (yellow separates opposing directions, white is edge/same-direction):
+  <https://www.vegvesen.no/en/traffic-information/along-the-road/norwegian-traffic-rules/>
+- Norwegian road-marking overview: <https://teorimester.no/en/oppmerking>
+- Fv450 Hunnedalsvegen route character (narrow scenic mountain toll road):
+  <https://www.yr.no/en/mountain-passes/south/11/Fv.%20450%20Hunnedalsvegen>
+
+### Test commands (Package F)
+
+```
+node --test tests-js/tin-parse.test.mjs tests-js/tin-lod.test.mjs tests-js/tin-roadgrid.test.mjs tests-js/tin-footprints.test.mjs
+npm run test:tin
+```
+
+Result: 34 passed / 0 failed across the four pure-JS suites; `test:tin`
+(Playwright smoke test, now covering all four render modes) 1 passed / 0
+failed.
