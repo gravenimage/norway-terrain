@@ -10,6 +10,7 @@ Run via:
 from __future__ import annotations
 
 import json
+import math
 import random
 import struct
 from pathlib import Path
@@ -17,8 +18,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 import rasterio
+import shapely
 from rasterio.transform import from_origin
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import unary_union
 
 import tin_build
 import tin_geom
@@ -423,3 +426,524 @@ def test_byrkjedal_subset_spot_checks():
             spread = float(resid.max() - resid.min())
             assert spread < 0.05, f"station {i}: cross-slope residual spread {spread:.3f} m"
     assert checked > 0, "no sampled Fv450 stations fell inside the built tile set"
+
+
+# ---------------------------------------------------------------------------
+# E1 probes (05-validation.md). All require a built `tin/` subset; each skips
+# cleanly when tin/meta.json is absent so the rest of the suite stays green
+# without a build. Do not duplicate test_byrkjedal_subset_spot_checks above
+# (road flatness) -- these four cover carve depth, shoreline crispness, tile
+# border identity, and footprints.bin placement.
+# ---------------------------------------------------------------------------
+
+def _require_subset_meta():
+    tin_dir = ROOT / "tin"
+    if not (tin_dir / "meta.json").exists():
+        pytest.skip("tin/ not built (no meta.json); run tin_build.py --subset byrkjedal first")
+    return tin_dir, json.loads((tin_dir / "meta.json").read_text(encoding="utf-8"))
+
+
+def _load_tile_arrays(tin_dir, z, tx, ty):
+    """Read one TIN1 tile and reconstruct centred (x, y, z) + tri/mat arrays."""
+    path = tin_dir / str(z) / str(tx) / f"{ty}.bin"
+    info = tin_build.read_tin1(path.read_bytes())
+    vx = info["originX"] + info["qx"].astype(np.float64) / 65535.0 * info["tileSize"] - tin_build.CENTER_X
+    vy = info["originY"] + info["qy"].astype(np.float64) / 65535.0 * info["tileSize"] - tin_build.CENTER_Y
+    return vx, vy, info["z_arr"].astype(np.float64), info["tri"], info["mat"], info["vflags"]
+
+
+def _in_bbox_line(line, bbox):
+    bx0, by0, bx1, by1 = bbox
+    xs = [p[0] for p in line["pts"]]
+    ys = [p[1] for p in line["pts"]]
+    return not (max(xs) < bx0 or min(xs) > bx1 or max(ys) < by0 or min(ys) > by1)
+
+
+def _in_bbox_poly(poly_rec, bbox):
+    bx0, by0, bx1, by1 = bbox
+    xs = [p[0] for p in poly_rec["outer"]]
+    ys = [p[1] for p in poly_rec["outer"]]
+    return not (max(xs) < bx0 or min(xs) > bx1 or max(ys) < by0 or min(ys) > by1)
+
+
+@pytest.mark.subset
+def test_water_carve_depth_subset():
+    """25 random stream axes (recomputed via tin_geom from water_features.json,
+    clipped to the subset bbox): at stations landing inside a built z6 tile,
+    nearest WATER_STREAM (mat 9) vertex must sit 0.05-1.10 m below the nearest
+    bank_top-ish vertex (a mat-10 vertex not shared with any mat-9 triangle).
+
+    The subset carries 727 carved stream segments packed into a steep river
+    valley, so a plain "nearest mat-9 vertex within 15 m of the station" often
+    lands on a DIFFERENT nearby channel rather than this axis's own -- verified
+    by cross-checking against water_features.json directly: of ~115 stream
+    stations sampled this way, only ~68 actually matched their own axis's
+    recomputed z within 2 m, the rest were off by anywhere from a few to ~78 m
+    (clearly a different channel, not a carve-depth problem). The 2 m
+    cross-check below (nearest mat-9 vertex z vs. this station's own
+    recomputed axis z) rejects those wrong-channel pairings before the
+    depth assertion runs.
+    """
+    tin_dir, meta = _require_subset_meta()
+    z = 6
+    tile_set = set(meta["tiles"].get(str(z), []))
+    if not tile_set:
+        pytest.skip("no z6 tiles built")
+    size = tin_build.ROOT_SIZE / (2 ** z)
+
+    water = json.loads((ROOT / "water_features.json").read_text(encoding="utf-8"))
+    bbox = tin_build.load_subset_bbox_centred(ROOT / "byrkjedal.bin")
+    bx0, by0, bx1, by1 = bbox
+
+    streams = [l for l in water["lines"] if l["kind"] == "stream" and _in_bbox_line(l, bbox)]
+    assert len(streams) > 0, "no stream lines intersect the subset bbox"
+
+    dem_sampler = tin_build.build_dem_sampler(ROOT / "rogaland_10m.tif")
+
+    rng = random.Random(20260704)
+    sample_lines = rng.sample(streams, min(25, len(streams)))
+
+    tile_cache: dict[tuple[int, int], dict | None] = {}
+
+    def load_tile(tx, ty):
+        key = (tx, ty)
+        if key in tile_cache:
+            return tile_cache[key]
+        vx, vy, vz, tri, mat, _vflags = _load_tile_arrays(tin_dir, z, tx, ty)
+        mat9_vidx = np.unique(tri[mat == 9].ravel())
+        mat10_vidx = np.unique(tri[mat == 10].ravel())
+        bank_only = np.setdiff1d(mat10_vidx, mat9_vidx, assume_unique=False)
+        tile_cache[key] = {"vx": vx, "vy": vy, "vz": vz, "mat9": mat9_vidx, "bank": bank_only}
+        return tile_cache[key]
+
+    checked = 0
+    skipped = 0
+    wrong_channel = 0
+    worst_low = math.inf
+    worst_high = -math.inf
+    for line in sample_lines:
+        axis = tin_geom.waterway_axis(line["pts"], "stream", line.get("width"), dem_sampler)
+        stations = axis["stations"]
+        n_st = len(stations)
+        if n_st == 0:
+            continue
+        pick = rng.sample(range(n_st), min(5, n_st))
+        for si in pick:
+            sx, sy, sax_z = float(stations[si, 0]), float(stations[si, 1]), float(stations[si, 2])
+            if not (bx0 <= sx <= bx1 and by0 <= sy <= by1):
+                continue
+            abs_x, abs_y = sx + tin_build.CENTER_X, sy + tin_build.CENTER_Y
+            tx = int((abs_x - tin_build.ROOT_X) // size)
+            ty = int((tin_build.ROOT_Y + tin_build.ROOT_SIZE - abs_y) // size)
+            key = f"{tx}_{ty}"
+            if key not in tile_set:
+                skipped += 1
+                continue
+            tile = load_tile(tx, ty)
+            if len(tile["mat9"]) == 0:
+                skipped += 1
+                continue
+            d9 = np.hypot(tile["vx"][tile["mat9"]] - sx, tile["vy"][tile["mat9"]] - sy)
+            i9 = int(np.argmin(d9))
+            if d9[i9] > 15.0:
+                skipped += 1
+                continue
+            water_z = tile["vz"][tile["mat9"][i9]]
+            if abs(water_z - sax_z) > 2.0:
+                # Nearest mat-9 vertex belongs to a different channel than the
+                # one this station was recomputed from -- not this probe's
+                # station, skip rather than compare unrelated features.
+                wrong_channel += 1
+                continue
+            if len(tile["bank"]) == 0:
+                skipped += 1
+                continue
+            wx, wy = tile["vx"][tile["mat9"][i9]], tile["vy"][tile["mat9"][i9]]
+            d10 = np.hypot(tile["vx"][tile["bank"]] - wx, tile["vy"][tile["bank"]] - wy)
+            i10 = int(np.argmin(d10))
+            if d10[i10] > 15.0:
+                skipped += 1
+                continue
+
+            bank_z = tile["vz"][tile["bank"][i10]]
+            diff = bank_z - water_z
+            worst_low = min(worst_low, diff)
+            worst_high = max(worst_high, diff)
+            assert 0.05 <= diff <= 1.10, (
+                f"stream station near ({sx:.1f},{sy:.1f}) in tile {key}: "
+                f"bank-water diff {diff:.3f} m out of [0.05, 1.10]")
+            checked += 1
+
+    print(f"water carve depth: checked={checked} skipped={skipped} wrong_channel={wrong_channel} "
+          f"worst_low={worst_low:.3f} worst_high={worst_high:.3f}")
+    assert checked >= 10, f"only {checked} stream stations checked (skipped {skipped}, wrong_channel={wrong_channel})"
+
+
+@pytest.mark.subset
+def test_shoreline_crispness_top10_lakes():
+    """For the 10 largest lakes intersecting the subset bbox: triangles whose
+    centroid is inside poly.buffer(-0.5) must be mat 7 (WATER_LAKE); triangles
+    whose centroid is outside poly.buffer(+0.5) must not be a water mat
+    (7/8/9). Sampled up to 200 triangles per lake per side, over all built z6
+    tiles overlapping the lake's bounds.
+    """
+    tin_dir, meta = _require_subset_meta()
+    z = 6
+    tile_keys = meta["tiles"].get(str(z), [])
+    if not tile_keys:
+        pytest.skip("no z6 tiles built")
+
+    water = json.loads((ROOT / "water_features.json").read_text(encoding="utf-8"))
+    bbox = tin_build.load_subset_bbox_centred(ROOT / "byrkjedal.bin")
+    bx0, by0, bx1, by1 = bbox
+
+    lake_polys = []
+    for p in water["polygons"]:
+        if p["wkind"] != "lake" or not _in_bbox_poly(p, bbox):
+            continue
+        try:
+            poly = Polygon(p["outer"], p.get("inners", []))
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+        except Exception:
+            continue
+        if poly.is_empty:
+            continue
+        lake_polys.append(poly)
+    assert len(lake_polys) >= 10, f"only {len(lake_polys)} lake candidates in subset bbox"
+    lake_polys.sort(key=lambda g: g.area, reverse=True)
+    top10 = lake_polys[:10]
+
+    # Real lakes have inflow/outflow streams and sometimes sit metres from a
+    # neighbouring lake, so "outside THIS lake" is not the same as "no water
+    # anywhere nearby" -- both are legitimate, separately-classified features.
+    # Build a lookup of every other lake/stream/river so the "outside" sample
+    # can skip points that land near one of those instead of being (wrongly)
+    # treated as a leak of this lake's own material. Built tiles cover any z6
+    # tile that overlaps the (padded) subset bbox AT ALL, so a tile's real
+    # content can extend a full tile-width (~4 km) past the nominal bbox edge
+    # -- pad generously here (independent of the exact top10-lake selection
+    # bbox above) so a real feature just past that edge isn't missed.
+    # "river"-wkind polygons count too: build_global_context falls back to
+    # treating a river polygon with no intersecting waterway=river line as a
+    # plain lake (mat 7), so a nearby river polygon can legitimately produce
+    # mat-7 (or, with an axis, mat-8) triangles unrelated to this lake.
+    excl_bbox = (bx0 - 6000.0, by0 - 6000.0, bx1 + 6000.0, by1 + 6000.0)
+    other_lines = [LineString(l["pts"]) for l in water["lines"] if _in_bbox_line(l, excl_bbox)]
+    line_tree = shapely.STRtree(other_lines) if other_lines else None
+    excl_lake_polys = []
+    for p in water["polygons"]:
+        if p["wkind"] not in ("lake", "river") or not _in_bbox_poly(p, excl_bbox):
+            continue
+        try:
+            poly = Polygon(p["outer"], p.get("inners", []))
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+        except Exception:
+            continue
+        if not poly.is_empty:
+            excl_lake_polys.append(poly)
+    lake_tree = shapely.STRtree(excl_lake_polys)
+
+    # Roads (causeways) legitimately cross real lakes here: build_global_context
+    # subtracts the road corridor_union from every lake polygon before it's
+    # triangulated, so a lake that a road crosses is genuinely NOT mat-7 under
+    # the road (and the terrain/bank strip right at the cut edge) even though
+    # this probe's water_features.json reconstruction of the lake shape is the
+    # original, undivided polygon. Buffer road centrelines generously (max
+    # corridor half-width 7.15 m + max bank width 30 m, rounded up) to cover
+    # that cut plus its bank band.
+    road_ways = [w for w in tin_build.parse_osm_roads(ROOT / "osm.bin")
+                 if np.any((w["pts"][:, 0] >= excl_bbox[0]) & (w["pts"][:, 0] <= excl_bbox[2])
+                           & (w["pts"][:, 1] >= excl_bbox[1]) & (w["pts"][:, 1] <= excl_bbox[3]))]
+    road_lines = [LineString(w["pts"]) for w in road_ways if len(w["pts"]) >= 2]
+    road_tree = shapely.STRtree(road_lines) if road_lines else None
+
+    tile_data = []
+    for key in tile_keys:
+        tx_s, ty_s = key.split("_")
+        tx, ty = int(tx_s), int(ty_s)
+        vx, vy, _vz, tri, mat, _vflags = _load_tile_arrays(tin_dir, z, tx, ty)
+        # Skirts (mat 255) are a dropped-down duplicate of the border ring for
+        # cross-z crack cover, not surface material -- a skirt quad's (x, y)
+        # footprint sits exactly on the tile border, which can legitimately
+        # fall inside a lake polygon that spans the border (the real surface
+        # triangle at that same (x, y) is a separate, correctly-classified
+        # mat-7 triangle). Exclude them so this probe is about the visible
+        # surface only.
+        not_skirt = mat != 255
+        tri, mat = tri[not_skirt], mat[not_skirt]
+        cxs = (vx[tri[:, 0]] + vx[tri[:, 1]] + vx[tri[:, 2]]) / 3.0
+        cys = (vy[tri[:, 0]] + vy[tri[:, 1]] + vy[tri[:, 2]]) / 3.0
+        x0, y0, x1, y1, _size = tin_build.tile_bounds_py(z, tx, ty)
+        bounds = (x0 - tin_build.CENTER_X, y0 - tin_build.CENTER_Y,
+                  x1 - tin_build.CENTER_X, y1 - tin_build.CENTER_Y)
+        tile_data.append({"cxs": cxs, "cys": cys, "mat": mat, "bounds": bounds})
+
+    rng = random.Random(20260704)
+    lakes_checked = 0
+    worst_bad_in = 0
+    worst_bad_out = 0
+    for lake in top10:
+        minx, miny, maxx, maxy = lake.bounds
+        pad = 5.0
+        relevant = [td for td in tile_data
+                    if not (td["bounds"][2] < minx - pad or td["bounds"][0] > maxx + pad
+                            or td["bounds"][3] < miny - pad or td["bounds"][1] > maxy + pad)]
+        assert relevant, f"lake bounds {lake.bounds} have no overlapping built z6 tile"
+        all_cx = np.concatenate([td["cxs"] for td in relevant])
+        all_cy = np.concatenate([td["cys"] for td in relevant])
+        all_mat = np.concatenate([td["mat"] for td in relevant])
+
+        # Restrict candidates to a near-shore band around the lake, not every
+        # triangle in whichever (up to 4 km wide) z6 tiles happen to overlap
+        # its bounding box: a z6 tile is far bigger than most lakes here, so
+        # gathering the whole tile pulls in entirely unrelated water features
+        # (other lakes/streams elsewhere in the same tile) that trivially
+        # violate a literal "outside this lake -> not water" reading. The
+        # probe is about shoreline crispness, i.e. the immediate vicinity of
+        # the boundary, so cap the "outside" search to a 60 m band beyond the
+        # lake's own bounds -- comfortably beyond the 0.5 m dilation margin
+        # but nowhere near the next unrelated feature.
+        band = lake.buffer(60.0)
+        near_mask = shapely.contains_xy(band, all_cx, all_cy)
+
+        exclude_parts = []
+        if line_tree is not None:
+            for i in line_tree.query(band, predicate="intersects"):
+                exclude_parts.append(other_lines[i].buffer(20.0))
+        if road_tree is not None:
+            for i in road_tree.query(band, predicate="intersects"):
+                exclude_parts.append(road_lines[i].buffer(40.0))
+        for i in lake_tree.query(band, predicate="intersects"):
+            other = excl_lake_polys[i]
+            # excl_lake_polys is rebuilt independently (wider bbox) from
+            # lake_polys, so this is never the *same* object as `lake` even
+            # when it's the same feature -- compare by near-equal area +
+            # centroid instead of identity.
+            if abs(other.area - lake.area) < 1.0 and other.centroid.distance(lake.centroid) < 0.5:
+                continue
+            exclude_parts.append(other.buffer(0.5))
+        if exclude_parts:
+            exclude_union = unary_union(exclude_parts)
+            near_mask &= ~shapely.contains_xy(exclude_union, all_cx, all_cy)
+
+        all_cx, all_cy, all_mat = all_cx[near_mask], all_cy[near_mask], all_mat[near_mask]
+
+        eroded = lake.buffer(-0.5)
+        dilated = lake.buffer(0.5)
+        if eroded.is_empty:
+            # sub-1m-wide sliver after erosion -- too small for this probe's
+            # margin; still one of the 10 largest by raw area, so don't skip
+            # it silently, just fall through with an inside-sample size of 0.
+            inside_mask = np.zeros(len(all_cx), dtype=bool)
+        else:
+            inside_mask = shapely.contains_xy(eroded, all_cx, all_cy)
+        outside_mask = ~shapely.contains_xy(dilated, all_cx, all_cy)
+
+        in_idx = np.where(inside_mask)[0]
+        out_idx = np.where(outside_mask)[0]
+        assert len(in_idx) > 0, f"lake {lake.centroid}: no triangle centroid inside buffer(-0.5)"
+        assert len(out_idx) > 0, f"lake {lake.centroid}: no triangle centroid outside buffer(+0.5)"
+
+        in_sample = rng.sample(list(in_idx), min(200, len(in_idx)))
+        out_sample = rng.sample(list(out_idx), min(200, len(out_idx)))
+
+        in_mats = all_mat[in_sample]
+        bad_in = int(np.sum(in_mats != 7))
+        worst_bad_in = max(worst_bad_in, bad_in)
+        assert bad_in == 0, (
+            f"lake {lake.centroid}: {bad_in}/{len(in_sample)} interior-sampled "
+            f"triangles are not mat 7 (mats seen: {sorted(set(in_mats.tolist()))})")
+
+        out_mats = all_mat[out_sample]
+        bad_out = int(np.sum(np.isin(out_mats, [7, 8, 9])))
+        worst_bad_out = max(worst_bad_out, bad_out)
+        assert bad_out == 0, (
+            f"lake {lake.centroid}: {bad_out}/{len(out_sample)} exterior-sampled "
+            f"triangles are water-material")
+
+        lakes_checked += 1
+
+    print(f"shoreline crispness: lakes_checked={lakes_checked} "
+          f"worst_bad_in={worst_bad_in} worst_bad_out={worst_bad_out}")
+    assert lakes_checked == 10
+
+
+@pytest.mark.subset
+def test_border_identity_adjacent_z6_tiles():
+    """Every horizontally/vertically adjacent pair of built z6 tiles must
+    share bit-identical (x, y, z) sets for their base (non-skirt) vertices
+    lying on the shared edge -- the crack-free-by-construction guarantee in
+    00-overview.md, exercised end-to-end over the real built subset (the
+    unit tests in this file already cover the border-lattice math in
+    isolation; this is the integration-level check).
+
+    KNOWN FAILURE, root-caused, not a probe bug (see RESULTS.md): this fails
+    on all 76 adjacent z6 pairs in the subset. Investigation traced it to
+    `restricted_quadtree()` -- its refinement grid spans the tile bbox
+    INCLUSIVE of the edges, so its corner points land exactly on the tile
+    border by construction, tagged provenance "terrain" (not "border"). Two
+    neighbouring tiles refine that shared physical edge independently (each
+    sees only its own half of the surrounding terrain, and per-tile tolerance
+    can itself differ when the MAX_TARGET_VERTS escalation loop kicks in for
+    one side and not the other -- confirmed happening here, e.g. tile 18_34
+    raised its tolerance to 1.69 m while 19_34 raised to 2.53 m), so the two
+    sides add a DIFFERENT set of extra same-x/y edge points at DIFFERENT
+    positions along the border. The border LATTICE points themselves (65 per
+    edge) always agree; it's these extra quadtree points riding along the
+    edge that don't. Because bilinear DEM sampling isn't exactly linear
+    between lattice points, the two tiles' triangulated edge profiles can
+    genuinely diverge between lattice points -- confirmed by direct
+    measurement: linearly interpolating each tile's own edge vertices at the
+    other tile's "extra" positions gives real, non-tiny gaps (p90 ~0.83 m,
+    p99 ~24 m across all measured pairs; isolated outliers into the hundreds
+    of metres where the border crosses this subset's steepest terrain and a
+    coarse edge under-samples a near-vertical face -- a symptom of the same
+    root cause, not a separate bug). This is a genuine, previously-undetected
+    gap in the "same-z tiles are crack-free by construction" guarantee, left
+    failing per this validation pass's rule: report data bugs, don't silence
+    them by loosening the probe. Fixing it (e.g. dropping quadtree corner
+    points that coincide with a tile edge in favour of the lattice, or making
+    the vertex-budget escalation tolerance-symmetric between neighbours) is
+    out of scope for this test-only package -- see RESULTS.md.
+    """
+    tin_dir, meta = _require_subset_meta()
+    z = 6
+    tile_keys = set(meta["tiles"].get(str(z), []))
+    if not tile_keys:
+        pytest.skip("no z6 tiles built")
+
+    cache: dict[tuple[int, int], tuple] = {}
+
+    def get(tx, ty):
+        key = (tx, ty)
+        if key not in cache:
+            vx, vy, vz, _tri, _mat, vflags = _load_tile_arrays(tin_dir, z, tx, ty)
+            base = (vflags & 4) == 0
+            cache[key] = (vx, vy, vz, base)
+        return cache[key]
+
+    def edge_set(vx, vy, vz, base, coord_arr, coord):
+        mask = base & (np.abs(coord_arr - coord) < 1e-6)
+        idxs = np.where(mask)[0]
+        return {(round(float(vx[i]), 6), round(float(vy[i]), 6), round(float(vz[i]), 6)) for i in idxs}
+
+    n_pairs = 0
+    mismatches = []
+    for key in sorted(tile_keys):
+        tx_s, ty_s = key.split("_")
+        tx, ty = int(tx_s), int(ty_s)
+        x0, y0, x1, y1, _size = tin_build.tile_bounds_py(z, tx, ty)
+
+        east_key = f"{tx + 1}_{ty}"
+        if east_key in tile_keys:
+            shared_x = x1 - tin_build.CENTER_X
+            vxA, vyA, vzA, baseA = get(tx, ty)
+            vxB, vyB, vzB, baseB = get(tx + 1, ty)
+            setA = edge_set(vxA, vyA, vzA, baseA, vxA, shared_x)
+            setB = edge_set(vxB, vyB, vzB, baseB, vxB, shared_x)
+            if setA != setB:
+                mismatches.append((key, east_key, len(setA), len(setB), len(setA ^ setB)))
+            else:
+                assert len(setA) > 0, f"tiles {key}/{east_key}: empty shared vertical edge"
+            n_pairs += 1
+
+        south_key = f"{tx}_{ty + 1}"
+        if south_key in tile_keys:
+            shared_y = y0 - tin_build.CENTER_Y
+            vxA, vyA, vzA, baseA = get(tx, ty)
+            vxB, vyB, vzB, baseB = get(tx, ty + 1)
+            setA = edge_set(vxA, vyA, vzA, baseA, vyA, shared_y)
+            setB = edge_set(vxB, vyB, vzB, baseB, vyB, shared_y)
+            if setA != setB:
+                mismatches.append((key, south_key, len(setA), len(setB), len(setA ^ setB)))
+            else:
+                assert len(setA) > 0, f"tiles {key}/{south_key}: empty shared horizontal edge"
+            n_pairs += 1
+
+    assert not mismatches, f"{len(mismatches)}/{n_pairs} tile-pairs mismatched: {mismatches[:5]}"
+    assert n_pairs > 0
+
+
+@pytest.mark.subset
+def test_footprints_subset_probe():
+    """footprints.bin (FPR1): 20 random Fv450 stations must fall inside some
+    kind-1 (road) polygon of their cell; 10 randomly-sampled points at least
+    150 m (checked against the polygons themselves, over the point's 3x3 cell
+    neighbourhood) from every footprint polygon must not be inside any
+    polygon of their own cell.
+    """
+    fpr_path = ROOT / "footprints.bin"
+    if not fpr_path.exists():
+        pytest.skip("footprints.bin not built; run tin_build.py --subset byrkjedal first")
+    fpr = tin_build.read_fpr1(fpr_path.read_bytes())
+    cells = fpr["cells"]
+    cell_size = fpr["cellSize"]
+
+    def cell_of(x, y):
+        return (int(math.floor(x / cell_size)), int(math.floor(y / cell_size)))
+
+    def point_in_poly(x, y, pts):
+        n = len(pts)
+        inside = False
+        j = n - 1
+        for i in range(n):
+            xi, yi = pts[i]
+            xj, yj = pts[j]
+            if (yi > y) != (yj > y):
+                x_int = (xj - xi) * (y - yi) / (yj - yi) + xi
+                if x < x_int:
+                    inside = not inside
+            j = i
+        return inside
+
+    data = (ROOT / "byrkjedal.bin").read_bytes()
+    off = 4
+    n_pts, _idx_from, _idx_to = struct.unpack_from("<III", data, off); off += 12
+    center_x, center_y = struct.unpack_from("<dd", data, off); off += 16
+    floats = np.frombuffer(data, dtype="<f4", count=n_pts * 4, offset=off).reshape(n_pts, 4)
+    assert center_x == tin_build.CENTER_X and center_y == tin_build.CENTER_Y
+
+    rng = random.Random(20260704)
+    idxs = rng.sample(range(n_pts), min(20, n_pts))
+    for i in idxs:
+        sx, sy = float(floats[i, 0]), float(floats[i, 1])
+        kx, ky = cell_of(sx, sy)
+        road_polys = [p for p in cells.get((kx, ky), []) if p["kind"] == 1]
+        blocked = any(point_in_poly(sx, sy, p["pts"].tolist()) for p in road_polys)
+        assert blocked, (
+            f"Fv450 station {i} at ({sx:.1f},{sy:.1f}) cell ({kx},{ky}) "
+            f"not inside any of {len(road_polys)} road footprint polygons")
+
+    # 10 points >=150 m from every polygon in their 3x3 cell neighbourhood.
+    minx, miny, maxx, maxy = tin_build.load_subset_bbox_centred(ROOT / "byrkjedal.bin")
+    found = 0
+    attempts = 0
+    max_attempts = 20000
+    while found < 10 and attempts < max_attempts:
+        attempts += 1
+        px = rng.uniform(minx, maxx)
+        py = rng.uniform(miny, maxy)
+        kx, ky = cell_of(px, py)
+        nearby = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                nearby.extend(cells.get((kx + dx, ky + dy), []))
+        if not nearby:
+            continue
+        min_d = math.inf
+        for p in nearby:
+            shp = Polygon(p["pts"])
+            if not shp.is_valid:
+                shp = shp.buffer(0)
+            if shp.is_empty:
+                continue
+            min_d = min(min_d, shp.distance(Point(px, py)))
+        if min_d < 150.0:
+            continue
+        own_polys = cells.get((kx, ky), [])
+        blocked = any(point_in_poly(px, py, p["pts"].tolist()) for p in own_polys)
+        assert not blocked, f"point ({px:.1f},{py:.1f}) is >=150 m from all features but still blocked"
+        found += 1
+    assert found >= 10, f"only found {found}/10 qualifying far-from-everything points in {attempts} attempts"
