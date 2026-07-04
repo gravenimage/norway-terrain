@@ -11,11 +11,19 @@
  */
 
 import { createFrustumCuller } from '../client/rendering/frustum-culler.js';
-import { ELEV_MAX } from '../client/core/constants.js';
+import { ELEV_MAX, DEFAULT_BUILDING_RANGE_KM } from '../client/core/constants.js';
 import { createTinMaterial } from './tin-material.js';
 import { createTinRoadGrid } from './tin-roadgrid.js';
+import { createTinFootprints } from './tin-footprints.js';
+import { createTinBuildings } from './tin-buildings.js';
+import { createTinTrees } from './tin-trees.js';
 import { createTinSource } from './tin-source.js';
 import { createTinLodController } from './tin-lod.js';
+
+// Tree lazy-instancing range defaults (06-shaded-viewer.md "Trees"): no
+// core/constants.js entry exists for this TIN-only control, so it is local
+// here, matching this file's existing SUBSET_*/EXACT_COMMANDS convention.
+const DEFAULT_TREE_RANGE_KM = 8;
 
 // Byrkjedal dev-subset bbox centre in centred EPSG:25833 coords (matches
 // tin_build.py --subset byrkjedal's printed "subset bbox (centred)" midpoint).
@@ -187,6 +195,17 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   Object.assign(material.uniforms, tinRoadGrid.uniforms);
   tinRoadGrid.ready.catch((e) => console.warn('[tin] road grid failed to load', e));
 
+  // Buildings + trees (06-shaded-viewer.md F2). footprints.bin (FPR1) gates both:
+  // buildings drop any instance whose centre falls in a road/water polygon at
+  // load time, trees drop seeds the same way at per-cell build time. Both
+  // loaders await tinFootprints.ready themselves, so construction order here
+  // only matters for readability, not correctness.
+  const tinFootprints = createTinFootprints({});
+  const tinBuildings = createTinBuildings({ THREE, scene, elevationMax: ELEV_MAX });
+  const tinTrees = createTinTrees({ THREE, scene, roadUniforms: tinRoadGrid.uniforms, elevationMax: ELEV_MAX });
+  tinBuildings.load(tinFootprints).catch((e) => console.warn('[tin] buildings failed to load', e));
+  tinTrees.load(tinFootprints).catch((e) => console.warn('[tin] trees failed to load', e));
+
   const tinSource = createTinSource({ material });
   const meta = await tinSource.metaReady;
 
@@ -226,6 +245,8 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   let exag = 1.4;
   let ssePx = 3;
   let maxZ = meta.maxZ;
+  let bldRangeMetres = DEFAULT_BUILDING_RANGE_KM * 1000;
+  let treeRangeMetres = DEFAULT_TREE_RANGE_KM * 1000;
 
   const modeEl = document.getElementById('mode');
   const exagEl = document.getElementById('exag');
@@ -234,6 +255,12 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   const sseVEl = document.getElementById('ssev');
   const maxzEl = document.getElementById('maxz');
   const maxzVEl = document.getElementById('maxzv');
+  const showBldEl = document.getElementById('showBld');
+  const showTreesEl = document.getElementById('showTrees');
+  const bldRangeEl = document.getElementById('bldRange');
+  const bldRangeVEl = document.getElementById('bldRangev');
+  const treeRangeEl = document.getElementById('treeRange');
+  const treeRangeVEl = document.getElementById('treeRangev');
 
   modeEl.addEventListener('change', () => {
     material.uniforms.uMode.value = Number(modeEl.value);
@@ -242,6 +269,8 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     exag = Number(exagEl.value);
     exagVEl.textContent = exag.toFixed(2);
     material.uniforms.uExag.value = exag;
+    tinBuildings.setExaggeration(exag);
+    tinTrees.setExaggeration(exag);
   });
   sseEl.addEventListener('input', () => {
     ssePx = Number(sseEl.value);
@@ -251,6 +280,24 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     maxZ = Number(maxzEl.value);
     maxzVEl.textContent = String(maxZ);
   });
+  showBldEl.addEventListener('change', () => {
+    tinBuildings.setVisible(showBldEl.checked);
+  });
+  showTreesEl.addEventListener('change', () => {
+    tinTrees.setVisible(showTreesEl.checked);
+  });
+  bldRangeEl.addEventListener('input', () => {
+    bldRangeMetres = Number(bldRangeEl.value) * 1000;
+    bldRangeVEl.textContent = bldRangeEl.value;
+    tinBuildings.setRange(bldRangeMetres);
+  });
+  treeRangeEl.addEventListener('input', () => {
+    treeRangeMetres = Number(treeRangeEl.value) * 1000;
+    treeRangeVEl.textContent = treeRangeEl.value;
+    tinTrees.setRange(treeRangeMetres);
+  });
+  tinBuildings.setRange(bldRangeMetres);
+  tinTrees.setRange(treeRangeMetres);
 
   const tinLod = createTinLodController({
     THREE,
@@ -272,6 +319,8 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   const vcountEl = document.getElementById('vcount');
   const ccountEl = document.getElementById('ccount');
   const fpsEl = document.getElementById('fps');
+  const bcountEl = document.getElementById('bcount');
+  const trcountEl = document.getElementById('trcount');
 
   let lastTime = performance.now();
   let frames = 0;
@@ -301,13 +350,22 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     camera.updateMatrixWorld();
     culler.update(camera);
     tinLod.update();
+    tinBuildings.cull({ camera, frustum: culler.frustum, rangeMetres: bldRangeMetres });
+    tinTrees.cull({ camera, frustum: culler.frustum, rangeMetres: treeRangeMetres });
 
     const stats = tinLod.getStats();
-    window.__tin.stats = { drawn: stats.drawn, verts: stats.verts, cacheSize: stats.cacheSize, fps };
+    const bldStats = tinBuildings.getStats();
+    const treeStats = tinTrees.getStats();
+    window.__tin.stats = {
+      drawn: stats.drawn, verts: stats.verts, cacheSize: stats.cacheSize, fps,
+      buildings: bldStats, trees: treeStats,
+    };
     tcountEl.textContent = String(stats.drawn);
     vcountEl.textContent = String(stats.verts);
     ccountEl.textContent = String(stats.cacheSize);
     fpsEl.textContent = String(fps);
+    bcountEl.textContent = `${bldStats.kept.toLocaleString()} (${bldStats.skippedFootprint.toLocaleString()} blocked)`;
+    trcountEl.textContent = `${treeStats.instancesLive.toLocaleString()} live / ${treeStats.seeds.toLocaleString()} seeds in ${treeStats.cellsLive} cells`;
 
     renderer.render(scene, camera);
   }

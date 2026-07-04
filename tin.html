@@ -44,7 +44,8 @@
 <div id="hud">
   <details class="panel-body" data-panel-key="hud" open>
     <summary><b>Rogaland</b> · TIN wireframe</summary>
-    drawn: <span id="tcount">0</span> · verts <span id="vcount">0</span> · cache <span id="ccount">0</span> · fps <span id="fps">0</span>
+    drawn: <span id="tcount">0</span> · verts <span id="vcount">0</span> · cache <span id="ccount">0</span> · fps <span id="fps">0</span><br>
+    buildings: <span id="bcount">0</span> · trees: <span id="trcount">0</span>
   </details>
 </div>
 <div id="help">
@@ -62,6 +63,10 @@
     <label>exaggeration <input id="exag" type="range" min="0.5" max="3" step="0.05" value="1.4"> <span id="exagv">1.4</span></label>
     <label>SSE px <input id="sse" type="range" min="1" max="16" step="0.5" value="3"> <span id="ssev">3</span></label>
     <label>max LOD z <input id="maxz" type="range" min="0" max="6" step="1" value="6"> <span id="maxzv">6</span></label>
+    <label><input id="showBld" type="checkbox" checked> buildings</label>
+    <label><input id="showTrees" type="checkbox" checked> forest / trees</label>
+    <label>building visibility (km) <input id="bldRange" type="range" min="3" max="60" step="1" value="22"> <span id="bldRangev">22</span></label>
+    <label>tree range (km) <input id="treeRange" type="range" min="1" max="20" step="0.5" value="8"> <span id="treeRangev">8</span></label>
     <div id="legend">
       <div><span class="swatch" style="background:#56637a"></span>terrain</div>
       <div><span class="swatch" style="background:#ff5252"></span>motorway</div>
