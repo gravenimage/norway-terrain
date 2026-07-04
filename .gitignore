@@ -28,3 +28,8 @@ playwright-report/
 
 # TIN water pipeline output (130+ MB; regenerate via `uv run ... python water_fetch.py`).
 /water_features.json
+
+# TIN tile builder output (strictly on-demand, never committed;
+# regenerate via `uv run ... python tin_build.py --subset byrkjedal --levels 5 6`).
+/tin/
+/footprints.bin
