@@ -94,13 +94,26 @@ DEM window (0.80 s of `sample`) because the vertex-budget loop retries with
 higher tol. Added an optional `grid_cache` dict keyed by (bbox, N), reused
 across retries. T1 2.17->1.66 s, T2 2.40->1.55 s, T3 1.36->1.17 s.
 
+### E5 — vectorize z-assignment + bulk nearest-lake levels ✅
+
+Replaced the per-vertex provenance if/elif chain (~30k iterations) with
+numpy masks over a provenance object-array (zhint applied last = same
+precedence), and the per-vertex `nearest_lake_level` calls on the shoreline
+and shore-clamp paths with one `STRtree.query_nearest` bulk call
+(strictly-more-correct semantics than the scalar helper's 20 m candidate
+buffer; rig hashes unchanged, full subset rebuild re-verified).
+T1 1.66->1.56 s, T2 1.55->1.40 s, T3 1.17->1.09 s.
+
 ## Session result
 
 | tile | session start | session end | speedup |
 | --- | --- | --- | --- |
-| T1 (6,18,35) feature-dense z6 | 11.68 s | 1.66 s | 7.0x |
-| T2 (5,11,18) feature-heavy z5 | 3.33 s | 1.55 s | 2.1x |
-| T3 (6,24,38) steep terrain z6 | 3.28 s | 1.17 s | 2.8x |
+| T1 (6,18,35) feature-dense z6 | 11.68 s | 1.56 s | 7.5x |
+| T2 (5,11,18) feature-heavy z5 | 3.33 s | 1.40 s | 2.4x |
+| T3 (6,24,38) steep terrain z6 | 3.28 s | 1.09 s | 3.0x |
+
+Subset end-to-end wall time: 639 s -> 146 s after E4 (4.4x); final E5
+verification rebuild timed below.
 
 Quality: E2-E4 are exact (byte-identical output, sha256-verified per tile).
 E1 changes provenance tie-breaks on shared feature boundaries to match the

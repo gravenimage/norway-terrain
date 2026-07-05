@@ -1284,6 +1284,21 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
                 best_d, best_level = d, lake_defs[i]["level"]
         return best_level
 
+    lake_levels_arr = np.asarray([d["level"] for d in lake_defs], dtype=np.float64) if lake_defs else None
+
+    def nearest_lake_levels_bulk(pxs, pys):
+        """Vectorized true-nearest-lake level per point (query_nearest). The
+        scalar helper's 20 m-buffer candidate set could in principle miss the
+        true nearest lake beyond 20 m; this is the strictly-more-correct
+        semantics, used on the hot paths (shoreline z, shore clamp)."""
+        out = np.zeros(len(pxs), dtype=np.float64)
+        if lake_strtree is None or len(pxs) == 0:
+            return out
+        pts = shapely.points(np.asarray(pxs, dtype=np.float64), np.asarray(pys, dtype=np.float64))
+        pairs = lake_strtree.query_nearest(pts, all_matches=False)
+        out[pairs[0]] = lake_levels_arr[pairs[1]]
+        return out
+
     # --- feature interior points ---
     feature_pts: list[tuple[float, float]] = []
     feature_prov: list[str] = []
@@ -1487,37 +1502,39 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
     z_road_all = lctx.road_profile.z_at(xs_all, ys_all)
     z_water_all = lctx.water_profile.z_at(xs_all, ys_all)
 
-    z_final = np.empty(n, dtype=np.float64)
-    for i in range(n):
-        prov = all_prov[i]
-        zh = all_zhint[i]
-        if not math.isnan(zh):
-            z_final[i] = zh
-        elif prov in ("border", "terrain", "bank_toe", "bank_top"):
-            z_final[i] = z_dem_all[i]
-        elif prov in ("corridor_edge", "road_center"):
-            z_final[i] = z_road_all[i]
-        elif prov == "shoreline":
-            z_final[i] = nearest_lake_level(xs_all[i], ys_all[i])
-        elif prov in ("river_edge", "stream_edge", "river_interior"):
-            z_final[i] = z_water_all[i]
-        else:
-            z_final[i] = z_dem_all[i]
+    # Vectorized by provenance category (default/else branch = DEM). zhint
+    # overrides everything, so it is applied LAST (the loop checked it first
+    # and skipped the rest -- same outcome).
+    prov_arr = np.asarray(all_prov, dtype=object)
+    zhint_arr = np.asarray(all_zhint, dtype=np.float64)
+    z_final = z_dem_all.copy()
+    m_road = np.isin(prov_arr, ("corridor_edge", "road_center"))
+    if m_road.any():
+        z_final[m_road] = z_road_all[m_road]
+    m_shore = prov_arr == "shoreline"
+    if m_shore.any():
+        z_final[m_shore] = nearest_lake_levels_bulk(xs_all[m_shore], ys_all[m_shore])
+    m_water = np.isin(prov_arr, ("river_edge", "stream_edge", "river_interior"))
+    if m_water.any():
+        z_final[m_water] = z_water_all[m_water]
+    m_zh = ~np.isnan(zhint_arr)
+    if m_zh.any():
+        z_final[m_zh] = zhint_arr[m_zh]
 
     # shore clamp: plain terrain verts within 15 m outside a lake -> z >= level+0.1
     # (border verts are EXCLUDED per 00-overview.md: they must keep pure DEM z so
     # neighbouring tiles agree bit-for-bit; a small shore seam is accepted there.)
     if lake_defs:
-        terrain_mask = np.asarray([p == "terrain" for p in all_prov])
+        terrain_mask = prov_arr == "terrain"
         if terrain_mask.any():
             lake_buffers = [d["poly"].buffer(15.0) for d in lake_defs]
             lake_union_buf = unary_union(lake_buffers)
             idxs = np.where(terrain_mask)[0]
             inside_buf = shapely.contains_xy(lake_union_buf, xs_all[idxs], ys_all[idxs])
-            for local_i, is_in in zip(idxs, inside_buf):
-                if is_in:
-                    lvl = nearest_lake_level(xs_all[local_i], ys_all[local_i])
-                    z_final[local_i] = max(z_final[local_i], lvl + 0.1)
+            hit = idxs[inside_buf]
+            if len(hit):
+                lvls = nearest_lake_levels_bulk(xs_all[hit], ys_all[hit])
+                z_final[hit] = np.maximum(z_final[hit], lvls + 0.1)
 
     # water-under-terrain guard
     water_mask = np.asarray([p in ("river_edge", "stream_edge", "river_interior") for p in all_prov])
