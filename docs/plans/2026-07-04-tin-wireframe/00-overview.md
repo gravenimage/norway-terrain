@@ -176,6 +176,7 @@ rounds; constraints are never dropped by this loop).
 | 8 | WATER_RIVER | `#4dc3ff` | river polygons |
 | 9 | WATER_STREAM | `#7adfff` | carved line-derived channels |
 | 10 | WATER_BANK | `#6a8f5f` | stream/river bank band |
+| 11 | SEA | `#2e4560` (wire) / old-viewer sea in shaded | DEM 0-level with coastline constraints (added post-plan) |
 | 255 | SKIRT | hidden in wire mode | |
 
 Priority when a centroid falls in several feature polygons (highest wins):

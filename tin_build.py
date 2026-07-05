@@ -72,6 +72,7 @@ MAT_WATER_LAKE = 7
 MAT_WATER_RIVER = 8
 MAT_WATER_STREAM = 9
 MAT_WATER_BANK = 10
+MAT_SEA = 11
 MAT_SKIRT = 255
 
 MAX_TARGET_VERTS = 30_000
@@ -189,14 +190,16 @@ FPR_CELL_SIZE = 4000.0
 # of lakes (observed: 101,069 shoreline constraint verts in tile (3,4,2) on
 # the first full-region build, blowing the uint16 cap). The tolerance stays
 # far below a level's on-screen pixel size at typical viewing distance.
+# sea_simplify is the same idea for COASTLINE polygons (sea = DEM 0-level);
+# unlike lakes, the sea is present at EVERY level so far views keep a coast.
 LEVEL_TABLE = {
-    6: {"roads": True, "road_simplify": None, "min_area": 2_500.0, "river_lines": True, "streams": True, "water_simplify": None},
-    5: {"roads": True, "road_simplify": 3.0, "min_area": 62_500.0, "river_lines": True, "streams": False, "water_simplify": 3.0},
-    4: {"roads": True, "road_simplify": 8.0, "min_area": 250_000.0, "river_lines": False, "streams": False, "water_simplify": 10.0},
-    3: {"roads": False, "road_simplify": None, "min_area": 1_000_000.0, "river_lines": False, "streams": False, "water_simplify": 40.0},
-    2: {"roads": False, "road_simplify": None, "min_area": None, "river_lines": False, "streams": False, "water_simplify": None},
-    1: {"roads": False, "road_simplify": None, "min_area": None, "river_lines": False, "streams": False, "water_simplify": None},
-    0: {"roads": False, "road_simplify": None, "min_area": None, "river_lines": False, "streams": False, "water_simplify": None},
+    6: {"roads": True, "road_simplify": None, "min_area": 2_500.0, "river_lines": True, "streams": True, "water_simplify": None, "sea_simplify": None},
+    5: {"roads": True, "road_simplify": 3.0, "min_area": 62_500.0, "river_lines": True, "streams": False, "water_simplify": 3.0, "sea_simplify": 20.0},
+    4: {"roads": True, "road_simplify": 8.0, "min_area": 250_000.0, "river_lines": False, "streams": False, "water_simplify": 10.0, "sea_simplify": 40.0},
+    3: {"roads": False, "road_simplify": None, "min_area": 1_000_000.0, "river_lines": False, "streams": False, "water_simplify": 40.0, "sea_simplify": 80.0},
+    2: {"roads": False, "road_simplify": None, "min_area": None, "river_lines": False, "streams": False, "water_simplify": None, "sea_simplify": 160.0},
+    1: {"roads": False, "road_simplify": None, "min_area": None, "river_lines": False, "streams": False, "water_simplify": None, "sea_simplify": 320.0},
+    0: {"roads": False, "road_simplify": None, "min_area": None, "river_lines": False, "streams": False, "water_simplify": None, "sea_simplify": 500.0},
 }
 
 
@@ -791,6 +794,48 @@ def build_dem_sampler(tif_path):
     return sample
 
 
+def build_sea_polys(tif_path, *, stride: int = 3, simplify_tol: float = 15.0,
+                    min_area: float = 50_000.0) -> list:
+    """Sea polygons from the DEM's 0-level (NHM topobathy: after the >=0
+    clamp, open water is exactly 0 and land is > 0). Without these, the TIN
+    has no coastline constraint, so triangles straddle land/sea and
+    interpolate fake elevation over water -- fjords shaded as hillside.
+
+    Vectorized at `stride` x 10 m (30 m default -- coastline detail well
+    below one on-screen pixel at any level that shows the sea), polygonized
+    with rasterio.features.shapes, simplified, healed, specks dropped.
+    Returns CENTRED-coordinate polygons.
+    """
+    from rasterio import features as rio_features
+    from affine import Affine
+    from shapely.geometry import shape as _shape
+    from shapely.affinity import translate as _translate
+
+    ds = rasterio.open(tif_path)
+    band = ds.read(1)
+    nodata = ds.nodata
+    tf = ds.transform
+    ds.close()
+    mask = band <= 0.0
+    if nodata is not None:
+        mask |= band == nodata
+    m = np.ascontiguousarray(mask[::stride, ::stride]).astype(np.uint8)
+    tf_s = tf * Affine.scale(stride)
+    polys = []
+    for geom_json, val in rio_features.shapes(m, mask=m.astype(bool), transform=tf_s):
+        if val != 1:
+            continue
+        g = _shape(geom_json)
+        g = _translate(g, xoff=-CENTER_X, yoff=-CENTER_Y)
+        g = g.simplify(simplify_tol, preserve_topology=True)
+        if not g.is_valid:
+            g = g.buffer(0)
+        for part in _polys_of(g):
+            if part.area >= min_area:
+                polys.append(part)
+    return polys
+
+
 # ---------------------------------------------------------------------------
 # C0: global preprocessing
 # ---------------------------------------------------------------------------
@@ -808,6 +853,7 @@ class GlobalContext:
     road_profile: object
     water_profile: object
     footprint_roads: list  # [{"poly","cls","bridge","tunnel"}] full detail, ALL ways
+    sea: list = field(default_factory=list)  # [Polygon] DEM 0-level, centred coords
 
 
 def build_global_context(*, osm_bin_path, osm_raw_path, water_json_path, dem_sampler,
@@ -993,11 +1039,24 @@ def build_global_context(*, osm_bin_path, osm_raw_path, water_json_path, dem_sam
 
     water_profile = tin_geom.ProfileField(water_profile_stations) if water_profile_stations else tin_geom.ProfileField([])
 
+    print("C0: extracting coastline (sea = DEM 0-level) ...", flush=True)
+    t_sea = time.time()
+    sea = build_sea_polys(ROOT / "rogaland_10m.tif")
+    if bbox_centred is not None:
+        bx0, by0, bx1, by1 = bbox_centred
+        sea_box = box(bx0 - 1000.0, by0 - 1000.0, bx1 + 1000.0, by1 + 1000.0)
+        sea = [p for p in sea if p.intersects(sea_box)]
+    # roads win where a causeway crosses water (same rule as lakes/streams)
+    sea = [sp for p in sea for sp in _polys_of(_scoped_difference(p, corr_tree, corr_polys_all))
+           if not sp.is_empty]
+    n_sea_verts = sum(len(p.exterior.coords) for p in sea)
+    print(f"  {len(sea)} sea polygons ({n_sea_verts:,} verts) in {time.time() - t_sea:.1f}s", flush=True)
+
     return GlobalContext(
         dem_sampler=dem_sampler, road_ways=ways, corridors_by_class=corridors_by_class,
         corridor_union=corridor_union, road_banks=road_banks, lakes=lakes, river_polys=river_polys,
         streams=streams, road_profile=road_profile, water_profile=water_profile,
-        footprint_roads=footprint_roads,
+        footprint_roads=footprint_roads, sea=sea,
     )
 
 
@@ -1018,6 +1077,7 @@ class LevelContext:
     material_records: list  # parallel to tree geoms: (kind, cls)
     road_profile: object
     water_profile: object
+    sea: list = field(default_factory=list)  # [Polygon] per-level simplified coastline
 
 
 def build_level_context(gctx: GlobalContext, z: int) -> LevelContext:
@@ -1089,6 +1149,16 @@ def build_level_context(gctx: GlobalContext, z: int) -> LevelContext:
 
     streams = gctx.streams if cfg["streams"] else []
 
+    sea_tol = cfg.get("sea_simplify")
+    sea: list = []
+    for p in gctx.sea:
+        sp = p if sea_tol is None else p.simplify(sea_tol, preserve_topology=True)
+        if sp.is_empty:
+            continue
+        if not sp.is_valid:
+            sp = sp.buffer(0)
+        sea.extend(pp for pp in _polys_of(sp) if pp.area >= 10_000.0)
+
     records = []
     geoms = []
     for cls, polys in corridors_by_class.items():
@@ -1111,6 +1181,9 @@ def build_level_context(gctx: GlobalContext, z: int) -> LevelContext:
     for p in road_banks:
         geoms.append(p)
         records.append(("road_bank", None))
+    for p in sea:
+        geoms.append(p)
+        records.append(("sea", None))
     for g in geoms:
         shapely.prepare(g)  # classify_materials_bulk runs contains_xy per geometry
     tree = shapely.STRtree(geoms) if geoms else shapely.STRtree([])
@@ -1119,16 +1192,17 @@ def build_level_context(gctx: GlobalContext, z: int) -> LevelContext:
         z=z, roads_on=cfg["roads"], corridors_by_class=corridors_by_class, road_banks=road_banks,
         lakes=lakes, river_polys=river_polys, streams=streams, material_tree=tree,
         material_records=records, road_profile=gctx.road_profile, water_profile=gctx.water_profile,
+        sea=sea,
     )
 
 
 _MATERIAL_PRIORITY = {"corridor": 0, "stream_water": 1, "river_water": 2, "lake": 3,
-                      "road_bank": 4, "water_bank": 5}
+                      "road_bank": 4, "water_bank": 5, "sea": 6}
 
 
 _MATERIAL_ID = {"stream_water": MAT_WATER_STREAM, "river_water": MAT_WATER_RIVER,
                 "lake": MAT_WATER_LAKE, "road_bank": MAT_ROAD_BANK,
-                "water_bank": MAT_WATER_BANK}
+                "water_bank": MAT_WATER_BANK, "sea": MAT_SEA}
 
 
 def classify_materials_bulk(lctx: LevelContext, cxs: np.ndarray, cys: np.ndarray) -> np.ndarray:
@@ -1211,6 +1285,7 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
     lake_defs = [d for d in lctx.lakes if d["poly"].intersects(qbox)]
     river_defs = [d for d in lctx.river_polys if d["poly"].intersects(qbox)]
     stream_defs = [s for s in lctx.streams if s["water_poly"].intersects(qbox)]
+    sea_defs = clip_list(lctx.sea)
 
     # prepare_constraints takes LINES/RINGS (its documented contract), so pass
     # feature *boundaries*. Passing polygons would make its clip step emit
@@ -1233,6 +1308,7 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
         ("river_edge", _boundaries([d["poly"] for d in river_defs])),
         ("stream_edge", _boundaries([s["water_poly"] for s in stream_defs])),
         ("bank_top", _boundaries([s["bank_poly"] for s in stream_defs])),
+        ("coastline", _boundaries(sea_defs)),
     ]
     densify_max = 25.0 * (2 ** (6 - z))
     tile_bbox_centred = (dem_x0, dem_y0, dem_x1, dem_y1)
@@ -1358,6 +1434,23 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
             feature_prov.append("river_interior")
             feature_zhint.append(float("nan"))
 
+    for poly in sea_defs:
+        minx, miny, maxx, maxy = poly.bounds
+        xs = np.arange(minx, maxx, lake_grid_step)
+        ys = np.arange(miny, maxy, lake_grid_step)
+        if len(xs) == 0 or len(ys) == 0:
+            continue
+        xx, yy = np.meshgrid(xs, ys)
+        xx, yy = xx.ravel(), yy.ravel()
+        shrunk = poly.buffer(-2.0)
+        if shrunk.is_empty:
+            continue
+        mask = shapely.contains_xy(shrunk, xx, yy)
+        for px, py in zip(xx[mask], yy[mask]):
+            feature_pts.append((float(px), float(py)))
+            feature_prov.append("sea_interior")
+            feature_zhint.append(0.0)
+
     # --- interior terrain points (with vertex-budget retry loop) ---
     # The plan specced "max 4 rounds", but its own acceptance requires no tile
     # over the hard cap; rugged z5 tiles need more escalation, so we keep
@@ -1408,7 +1501,8 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
     # inside any feature polygon -- features supply their own interior points.
     all_feature_polys = (corridor_polys + bank_polys + [d["poly"] for d in lake_defs]
                           + [d["poly"] for d in river_defs]
-                          + [s["water_poly"] for s in stream_defs] + [s["bank_poly"] for s in stream_defs])
+                          + [s["water_poly"] for s in stream_defs] + [s["bank_poly"] for s in stream_defs]
+                          + sea_defs)
     terrain_pts = _drop_near_constraints(terrain_pts, constraints, all_feature_polys, min_dist=1.0)
 
     # --- assembly with priority dedup ---
@@ -1517,6 +1611,9 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
     m_water = np.isin(prov_arr, ("river_edge", "stream_edge", "river_interior"))
     if m_water.any():
         z_final[m_water] = z_water_all[m_water]
+    m_coast = prov_arr == "coastline"
+    if m_coast.any():
+        z_final[m_coast] = 0.0
     m_zh = ~np.isnan(zhint_arr)
     if m_zh.any():
         z_final[m_zh] = zhint_arr[m_zh]
@@ -1565,10 +1662,12 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
                             + [s["water_poly"] for s in stream_defs])
         water_union_tile = unary_union(water_polys_tile).buffer(edge_margin) if water_polys_tile else None
         lake_union_tile = unary_union([d["poly"] for d in lake_defs]).buffer(edge_margin) if lake_defs else None
+        sea_union_tile = unary_union(sea_defs).buffer(edge_margin) if sea_defs else None
         bx, by = xs_all[b_idxs], ys_all[b_idxs]
         in_corr = shapely.contains_xy(corridor_union_tile, bx, by) if corridor_union_tile is not None else np.zeros(len(b_idxs), dtype=bool)
         in_water = shapely.contains_xy(water_union_tile, bx, by) if water_union_tile is not None else np.zeros(len(b_idxs), dtype=bool)
         in_lake = shapely.contains_xy(lake_union_tile, bx, by) if lake_union_tile is not None else np.zeros(len(b_idxs), dtype=bool)
+        in_sea = shapely.contains_xy(sea_union_tile, bx, by) if sea_union_tile is not None else np.zeros(len(b_idxs), dtype=bool)
         for k, i in enumerate(b_idxs):
             if in_corr[k]:
                 z_final[i] = z_road_all[i]
@@ -1576,6 +1675,8 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
                 z_final[i] = min(z_water_all[i], z_dem_all[i] - 0.1)
             elif in_lake[k]:
                 z_final[i] = nearest_lake_level(xs_all[i], ys_all[i])
+            elif in_sea[k]:
+                z_final[i] = 0.0
             else:
                 z_final[i] = z_dem_all[i]
 
@@ -1600,6 +1701,17 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
             ok = np.isfinite(carved)
             z_final[wverts[ok]] = np.minimum(z_final[wverts[ok]], carved[ok])
 
+    # Same consistency rule for the sea: a sea triangle near a river mouth or
+    # bank band can pick up a DEM-z corner (observed up to +7.4 m on the
+    # coastal validation probe) -- pull every corner of a sea triangle down to
+    # the 0-level. Border vertices keep the deterministic border-z rule.
+    sea_tris_mask = mat == MAT_SEA
+    if sea_tris_mask.any():
+        sverts = np.unique(tris[sea_tris_mask].ravel())
+        sverts = sverts[~on_border[sverts]]
+        if len(sverts):
+            z_final[sverts] = np.minimum(z_final[sverts], 0.0)
+
     # CCW winding fix
     p0 = out_verts[tris[:, 0]]
     p1 = out_verts[tris[:, 1]]
@@ -1611,7 +1723,7 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
 
     # vflags: bit0 on-constraint, bit1 border-lattice
     vflags = np.zeros(n, dtype=np.uint8)
-    constraint_provs = {"corridor_edge", "bank_toe", "shoreline", "river_edge", "stream_edge", "bank_top"}
+    constraint_provs = {"corridor_edge", "bank_toe", "shoreline", "river_edge", "stream_edge", "bank_top", "coastline"}
     on_border = np.zeros(n, dtype=bool)
     for i in range(n):
         px, py = out_verts[i]
@@ -1641,7 +1753,12 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
 
     ordered = sorted(border_verts_idx.tolist(), key=perim_t)
     n_base = n
-    skirt_drop = 3.0 * tol + 1.0
+    # 3*tol+1 was calibrated on the subset; the full region showed a 0.4%
+    # tail of same-z seam gaps up to ~7.7 m on extreme fjord-cliff tiles
+    # (per-tile constraint-degrade/sliver effects on near-vertical rock).
+    # +12 m covers that tail with ~1.5x margin; vertical skirt walls of
+    # this depth are not visible in practice.
+    skirt_drop = 3.0 * tol + 12.0
     skirt_xy = out_verts[ordered]
     skirt_z = z_final[ordered] - skirt_drop
     n_skirt = len(ordered)
