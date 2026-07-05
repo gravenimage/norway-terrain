@@ -348,8 +348,9 @@ def test_determinism_direct_call_vs_pool_worker(synthetic_tif):
     ctx = multiprocessing.get_context("spawn")
     with ctx.Pool(processes=2, initializer=tin_build._pool_init,
                   initargs=({z: lctx}, str(synthetic_tif))) as pool:
-        [(rz, rx, ry, pooled)] = pool.map(tin_build._pool_build_tile, [(z, x, y)])
+        [(rz, rx, ry, pooled, err)] = pool.map(tin_build._pool_build_tile, [(z, x, y)])
     assert (rz, rx, ry) == (z, x, y)
+    assert err is None
     assert pooled is not None
     assert pooled == direct
 

@@ -507,6 +507,23 @@ class ProfileField:
         self._pts = np.asarray(pts, dtype=np.float64) if pts else np.zeros((0, 2))
         self._meta = meta
         self._tree = cKDTree(self._pts) if len(pts) else None
+        # Flat global arrays for the vectorized z_at: station coords/z plus
+        # each station's previous/next station GLOBAL index (-1 at way ends).
+        if pts:
+            self._gx = self._pts[:, 0]
+            self._gy = self._pts[:, 1]
+            self._gz = np.array([self._stations[w][i, 2] for w, i in meta], dtype=np.float64)
+            prev_idx = np.full(len(pts), -1, dtype=np.int64)
+            next_idx = np.full(len(pts), -1, dtype=np.int64)
+            g = 0
+            for arr in self._stations:
+                n_i = len(arr)
+                if n_i > 1:
+                    prev_idx[g + 1: g + n_i] = np.arange(g, g + n_i - 1)
+                    next_idx[g: g + n_i - 1] = np.arange(g + 1, g + n_i)
+                g += n_i
+            self._prev = prev_idx
+            self._next = next_idx
 
     def z_at(self, x: np.ndarray, y: np.ndarray) -> np.ndarray:
         """Nearest station via KDTree, refined by projecting onto the two
@@ -514,49 +531,55 @@ class ProfileField:
         interpolated along the closer projection.
 
         `x`, `y` are arrays of any shape; returns an array of the same shape.
+        Fully vectorized: both candidate segments are evaluated for every
+        query with numpy gathers (the per-query Python loop was a build_tile
+        hotspot at ~30k queries x 2 profiles per tile).
         """
         x_arr = np.asarray(x, dtype=np.float64)
         y_arr = np.asarray(y, dtype=np.float64)
         shape = x_arr.shape
-        flat_x = x_arr.ravel()
-        flat_y = y_arr.ravel()
-        query = np.column_stack([flat_x, flat_y])
+        qx = x_arr.ravel()
+        qy = y_arr.ravel()
 
-        if self._tree is None or len(query) == 0:
+        if self._tree is None or len(qx) == 0:
             return np.zeros(shape, dtype=np.float64)
 
-        _, idx = self._tree.query(query)
-        out = np.empty(len(query), dtype=np.float64)
-        for k in range(len(query)):
-            wid, i = self._meta[idx[k]]
-            arr = self._stations[wid]
-            candidates = []
-            if i > 0:
-                candidates.append((i - 1, i))
-            if i < len(arr) - 1:
-                candidates.append((i, i + 1))
-            qx, qy = query[k]
-            best_z = arr[i, 2]
-            best_d = math.inf
-            if not candidates:
-                best_d = 0.0
-            for a, b in candidates:
-                ax, ay = arr[a, 0], arr[a, 1]
-                bx, by = arr[b, 0], arr[b, 1]
-                dx, dy = bx - ax, by - ay
-                seg_len2 = dx * dx + dy * dy
-                if seg_len2 < 1e-12:
-                    t = 0.0
-                else:
-                    t = ((qx - ax) * dx + (qy - ay) * dy) / seg_len2
-                    t = min(1.0, max(0.0, t))
-                px, py = ax + t * dx, ay + t * dy
-                pd = math.hypot(qx - px, qy - py)
-                if pd < best_d:
-                    best_d = pd
-                    best_z = arr[a, 2] + t * (arr[b, 2] - arr[a, 2])
-            out[k] = best_z
-        return out.reshape(shape)
+        _, idx = self._tree.query(np.column_stack([qx, qy]))
+        best_z = self._gz[idx]
+        best_d = np.full(len(qx), np.inf)
+
+        for a_of, b_of in ((self._prev, None), (None, self._next)):
+            if a_of is not None:
+                a = a_of[idx]          # segment (prev(i), i)
+                b = np.where(a >= 0, idx, -1)
+            else:
+                a = np.where(b_of[idx] >= 0, idx, -1)   # segment (i, next(i))
+                b = b_of[idx]
+            valid = (a >= 0) & (b >= 0)
+            if not valid.any():
+                continue
+            av, bv = a[valid], b[valid]
+            ax_, ay_, az_ = self._gx[av], self._gy[av], self._gz[av]
+            bx_, by_, bz_ = self._gx[bv], self._gy[bv], self._gz[bv]
+            dx, dy = bx_ - ax_, by_ - ay_
+            seg_len2 = dx * dx + dy * dy
+            qxv, qyv = qx[valid], qy[valid]
+            with np.errstate(invalid="ignore", divide="ignore"):
+                t = np.where(seg_len2 < 1e-12, 0.0,
+                             np.clip(((qxv - ax_) * dx + (qyv - ay_) * dy) / np.maximum(seg_len2, 1e-300),
+                                     0.0, 1.0))
+            px, py = ax_ + t * dx, ay_ + t * dy
+            pd = np.hypot(qxv - px, qyv - py)
+            zc = az_ + t * (bz_ - az_)
+            sel = pd < best_d[valid]
+            bd = best_d[valid]
+            bz2 = best_z[valid]
+            bd[sel] = pd[sel]
+            bz2[sel] = zc[sel]
+            best_d[valid] = bd
+            best_z[valid] = bz2
+
+        return best_z.reshape(shape)
 
 
 # ---------------------------------------------------------------------------
@@ -672,18 +695,30 @@ def prepare_constraints(
         np.asarray(segments, dtype=np.int32) if segments else np.zeros((0, 2), dtype=np.int32)
     )
 
-    provenance: list[str | None] = []
-    for p in points_arr:
-        pt = Point(p)
-        best_tag = None
-        best_dist = 0.05
-        for tag, lines in clipped_by_tag:
-            for line in lines:
-                d = line.distance(pt)
-                if d <= best_dist:
-                    best_dist = d
-                    best_tag = tag
-                    break
-        provenance.append(best_tag)
+    # Provenance: first tag IN LISTED (priority) ORDER whose linework lies
+    # within 0.05 m of the point. Vectorized: one bulk STRtree dwithin query
+    # per tag over the still-unresolved points (the original per-point,
+    # per-line Python loop was ~600k single shapely distance calls on a
+    # feature-dense tile -- 70% of build_tile). Note this also fixes an
+    # order-dependence bug: the loop let a LATER tag steal exact ties on
+    # shared boundaries (corridor-edge/shoreline), contradicting both this
+    # docstring and the material priority order.
+    n_pts = len(points_arr)
+    provenance: list[str | None] = [None] * n_pts
+    if n_pts:
+        pt_geoms = shapely.points(points_arr)
+        unresolved = np.ones(n_pts, dtype=bool)
+        for tag, tag_lines in clipped_by_tag:
+            if not tag_lines or not unresolved.any():
+                continue
+            tree = shapely.STRtree(tag_lines)
+            idx_pts = np.nonzero(unresolved)[0]
+            pairs = tree.query(pt_geoms[idx_pts], predicate="dwithin", distance=0.05)
+            if pairs.shape[1] == 0:
+                continue
+            matched = idx_pts[np.unique(pairs[0])]
+            for li in matched:
+                provenance[li] = tag
+            unresolved[matched] = False
 
     return {"points": points_arr, "segments": segments_arr, "provenance": provenance}

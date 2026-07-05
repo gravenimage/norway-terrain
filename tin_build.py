@@ -182,15 +182,21 @@ def _scoped_difference(poly, tree, geoms):
 
 FPR_CELL_SIZE = 4000.0
 
-# Per-level feature filtering (03-tin-builder.md C1).
+# Per-level feature filtering (03-tin-builder.md C1). water_simplify is a
+# Douglas-Peucker tolerance (m) applied to lake/river POLYGON BOUNDARIES per
+# level -- the C1 table originally only filtered lakes by area, so a 32.5 km
+# z3 tile in lake country inherited full-detail OSM shorelines for hundreds
+# of lakes (observed: 101,069 shoreline constraint verts in tile (3,4,2) on
+# the first full-region build, blowing the uint16 cap). The tolerance stays
+# far below a level's on-screen pixel size at typical viewing distance.
 LEVEL_TABLE = {
-    6: {"roads": True, "road_simplify": None, "min_area": 2_500.0, "river_lines": True, "streams": True},
-    5: {"roads": True, "road_simplify": 3.0, "min_area": 62_500.0, "river_lines": True, "streams": False},
-    4: {"roads": True, "road_simplify": 8.0, "min_area": 250_000.0, "river_lines": False, "streams": False},
-    3: {"roads": False, "road_simplify": None, "min_area": 1_000_000.0, "river_lines": False, "streams": False},
-    2: {"roads": False, "road_simplify": None, "min_area": None, "river_lines": False, "streams": False},
-    1: {"roads": False, "road_simplify": None, "min_area": None, "river_lines": False, "streams": False},
-    0: {"roads": False, "road_simplify": None, "min_area": None, "river_lines": False, "streams": False},
+    6: {"roads": True, "road_simplify": None, "min_area": 2_500.0, "river_lines": True, "streams": True, "water_simplify": None},
+    5: {"roads": True, "road_simplify": 3.0, "min_area": 62_500.0, "river_lines": True, "streams": False, "water_simplify": 3.0},
+    4: {"roads": True, "road_simplify": 8.0, "min_area": 250_000.0, "river_lines": False, "streams": False, "water_simplify": 10.0},
+    3: {"roads": False, "road_simplify": None, "min_area": 1_000_000.0, "river_lines": False, "streams": False, "water_simplify": 40.0},
+    2: {"roads": False, "road_simplify": None, "min_area": None, "river_lines": False, "streams": False, "water_simplify": None},
+    1: {"roads": False, "road_simplify": None, "min_area": None, "river_lines": False, "streams": False, "water_simplify": None},
+    0: {"roads": False, "road_simplify": None, "min_area": None, "river_lines": False, "streams": False, "water_simplify": None},
 }
 
 
@@ -288,7 +294,7 @@ def border_lattice_ring(z: int, x: int, y: int) -> list[tuple[float, float]]:
 # ---------------------------------------------------------------------------
 
 def restricted_quadtree(bbox: tuple[float, float, float, float], dem_sampler, tol: float,
-                         cell0: float, min_cell: float) -> np.ndarray:
+                         cell0: float, min_cell: float, grid_cache: Optional[dict] = None) -> np.ndarray:
     """Adaptive interior terrain points over `bbox` (xmin,ymin,xmax,ymax).
 
     Starting cells: 8x8 grid of size `cell0` each (cell0 == bbox width / 8 by
@@ -302,6 +308,10 @@ def restricted_quadtree(bbox: tuple[float, float, float, float], dem_sampler, to
     cells' errors with separable bilinear upsampling + blocked max-reduction.
     The per-cell-recursion original re-sampled the DEM inside every recursion
     node (millions of tiny dem_sampler calls -> ~98% of tile build time).
+
+    `grid_cache`: optional dict reused across calls with the SAME bbox (the
+    vertex-budget tol-escalation loop calls this up to ~13x per tile; the DEM
+    window is identical every time and sampling it dominated retry cost).
     """
     xmin, ymin, xmax, ymax = bbox
     size = max(xmax - xmin, ymax - ymin)
@@ -313,10 +323,16 @@ def restricted_quadtree(bbox: tuple[float, float, float, float], dem_sampler, to
         N *= 2
     step = size / N
 
-    xs = np.linspace(xmin, xmax, N + 1)
-    ys = np.linspace(ymin, ymax, N + 1)
-    xx, yy = np.meshgrid(xs, ys)          # G[row, col] -> (y, x)
-    G = dem_sampler(xx, yy).astype(np.float32)
+    if grid_cache is not None and grid_cache.get("key") == (bbox, N):
+        G = grid_cache["G"]
+    else:
+        xs = np.linspace(xmin, xmax, N + 1)
+        ys = np.linspace(ymin, ymax, N + 1)
+        xx, yy = np.meshgrid(xs, ys)          # G[row, col] -> (y, x)
+        G = dem_sampler(xx, yy).astype(np.float32)
+        if grid_cache is not None:
+            grid_cache["key"] = (bbox, N)
+            grid_cache["G"] = G
 
     corners = np.zeros((N + 1, N + 1), dtype=bool)
     s = N // 8                             # cell size in samples at level 0
@@ -1021,14 +1037,43 @@ def build_level_context(gctx: GlobalContext, z: int) -> LevelContext:
         corridors_by_class = {cls: [] for cls in range(5)}
         road_banks = []
 
+    water_tol = cfg.get("water_simplify")
+
+    def water_simplify(poly):
+        """Per-level shoreline decimation (see LEVEL_TABLE comment). Returns
+        None for polygons that degenerate at this tolerance."""
+        if water_tol is None:
+            return poly
+        s = poly.simplify(water_tol, preserve_topology=True)
+        if s.is_empty:
+            return None
+        if not s.is_valid:
+            s = s.buffer(0)
+        parts = _polys_of(s)
+        if not parts:
+            return None
+        return max(parts, key=lambda pp: pp.area)
+
     min_area = cfg["min_area"]
     if min_area is None:
         lakes: list = []
         river_polys: list = []
     else:
-        lakes = [d for d in gctx.lakes if d["poly"].area >= min_area]
+        lakes = []
+        for d in gctx.lakes:
+            if d["poly"].area < min_area:
+                continue
+            sp = water_simplify(d["poly"])
+            if sp is not None:
+                lakes.append({"poly": sp, "level": d["level"]})
         if cfg["river_lines"]:
-            river_polys = [d for d in gctx.river_polys if d["poly"].area >= min_area]
+            river_polys = []
+            for d in gctx.river_polys:
+                if d["poly"].area < min_area:
+                    continue
+                sp = water_simplify(d["poly"])
+                if sp is not None:
+                    river_polys.append({"poly": sp, "axis": d["axis"]})
         else:
             # this level doesn't carve river lines -> river polys fall back to
             # flat lake treatment (their own solved level, no axis).
@@ -1036,8 +1081,11 @@ def build_level_context(gctx: GlobalContext, z: int) -> LevelContext:
             for d in gctx.river_polys:
                 if d["poly"].area < min_area:
                     continue
-                level = tin_geom.lake_level(d["poly"], gctx.dem_sampler)
-                lakes.append({"poly": d["poly"], "level": level})
+                sp = water_simplify(d["poly"])
+                if sp is None:
+                    continue
+                level = tin_geom.lake_level(sp, gctx.dem_sampler)
+                lakes.append({"poly": sp, "level": level})
 
     streams = gctx.streams if cfg["streams"] else []
 
@@ -1063,6 +1111,8 @@ def build_level_context(gctx: GlobalContext, z: int) -> LevelContext:
     for p in road_banks:
         geoms.append(p)
         records.append(("road_bank", None))
+    for g in geoms:
+        shapely.prepare(g)  # classify_materials_bulk runs contains_xy per geometry
     tree = shapely.STRtree(geoms) if geoms else shapely.STRtree([])
 
     return LevelContext(
@@ -1089,8 +1139,26 @@ def classify_materials_bulk(lctx: LevelContext, cxs: np.ndarray, cys: np.ndarray
     mats = np.full(n, MAT_TERRAIN, dtype=np.uint8)
     if len(lctx.material_records) == 0 or n == 0:
         return mats
+    # bbox candidate pairs, then containment tested per-geometry with
+    # vectorized contains_xy on prepared geometries -- measurably faster than
+    # a single predicate="within" tree query at ~30k centroids/tile.
     pt_geoms = shapely.points(cxs, cys)
-    pi, gi = lctx.material_tree.query(pt_geoms, predicate="within")
+    cpi, cgi = lctx.material_tree.query(pt_geoms)
+    if len(cpi):
+        keep_pi = []
+        keep_gi = []
+        order = np.argsort(cgi, kind="stable")
+        cpi_s, cgi_s = cpi[order], cgi[order]
+        bounds = np.nonzero(np.diff(cgi_s))[0] + 1
+        for grp_pi, grp_gi in zip(np.split(cpi_s, bounds), np.split(cgi_s, bounds)):
+            g = lctx.material_tree.geometries[grp_gi[0]]
+            inside = shapely.contains_xy(g, cxs[grp_pi], cys[grp_pi])
+            keep_pi.append(grp_pi[inside])
+            keep_gi.append(grp_gi[inside])
+        pi = np.concatenate(keep_pi) if keep_pi else np.zeros(0, dtype=np.int64)
+        gi = np.concatenate(keep_gi) if keep_gi else np.zeros(0, dtype=np.int64)
+    else:
+        pi, gi = cpi, cgi
     best_rank = np.full(n, 999, dtype=np.int32)
     best_cls = np.zeros(n, dtype=np.int32)
     best_kind: list = [None] * n
@@ -1169,6 +1237,36 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
     densify_max = 25.0 * (2 ** (6 - z))
     tile_bbox_centred = (dem_x0, dem_y0, dem_x1, dem_y1)
     constraints = tin_geom.prepare_constraints(tile_bbox_centred, feature_sets, densify_max=densify_max)
+
+    # Constraint-overload backstop: tol escalation can only shrink TERRAIN
+    # points -- if constraint linework alone approaches the uint16 cap (a
+    # lake-dense coarse tile), progressively drop this tile's smallest lakes
+    # and coarsen densify, logging each round (no silent caps). This must
+    # never crash a multi-hour build; the visual cost at these levels is nil.
+    MAX_CONSTRAINT_PTS = 24_000
+    degrade_round = 0
+    while len(constraints["points"]) > MAX_CONSTRAINT_PTS and degrade_round < 4:
+        degrade_round += 1
+        if lake_defs:
+            lake_defs = sorted(lake_defs, key=lambda d: d["poly"].area, reverse=True)
+            keep = max(len(lake_defs) // 2, 1)
+            dropped = len(lake_defs) - keep
+            lake_defs = lake_defs[:keep]
+        else:
+            dropped = 0
+        densify_max *= 2.0
+        plog(f"  WARNING tile ({z},{x},{y}): {len(constraints['points']):,} constraint pts > "
+             f"{MAX_CONSTRAINT_PTS:,}; degrade round {degrade_round} (dropped {dropped} smallest lakes, "
+             f"densify {densify_max:.0f} m)")
+        feature_sets = [
+            ("corridor_edge", _boundaries(corridor_polys)),
+            ("bank_toe", _boundaries(bank_polys)),
+            ("shoreline", _boundaries([d["poly"] for d in lake_defs])),
+            ("river_edge", _boundaries([d["poly"] for d in river_defs])),
+            ("stream_edge", _boundaries([s["water_poly"] for s in stream_defs])),
+            ("bank_top", _boundaries([s["bank_poly"] for s in stream_defs])),
+        ]
+        constraints = tin_geom.prepare_constraints(tile_bbox_centred, feature_sets, densify_max=densify_max)
 
     lake_strtree = shapely.STRtree([d["poly"] for d in lake_defs]) if lake_defs else None
 
@@ -1251,8 +1349,10 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
     # raising tol until the estimate fits (quadtree is vectorized and cheap)
     # and log the degradation per the no-silent-caps rule.
     cur_tol = tol
+    qt_cache: dict = {}
     for attempt in range(13):
-        terrain_pts = restricted_quadtree((dem_x0, dem_y0, dem_x1, dem_y1), dem_sampler, cur_tol, cell0, min_cell)
+        terrain_pts = restricted_quadtree((dem_x0, dem_y0, dem_x1, dem_y1), dem_sampler, cur_tol, cell0, min_cell,
+                                          grid_cache=qt_cache)
         n_est = len(terrain_pts) + len(constraints["points"]) + len(feature_pts) + 256
         if n_est <= MAX_TARGET_VERTS:
             break
@@ -1672,8 +1772,12 @@ def _pool_build_tile(args):
     z, x, y = args
     lctx = _WORKER_STATE["level_ctxs"][z]
     dem_sampler = _WORKER_STATE["dem_sampler"]
-    data = build_tile(z, x, y, lctx, dem_sampler)
-    return (z, x, y, data)
+    try:
+        data = build_tile(z, x, y, lctx, dem_sampler)
+        return (z, x, y, data, None)
+    except Exception as e:  # noqa: BLE001 -- one bad tile must never kill a multi-hour build
+        import traceback
+        return (z, x, y, None, f"{e}\n{traceback.format_exc(limit=3)}")
 
 
 # ---------------------------------------------------------------------------
@@ -1686,6 +1790,9 @@ def main(argv=None):
     ap.add_argument("--levels", type=int, nargs="+", default=None)
     ap.add_argument("--procs", type=int, default=1)
     ap.add_argument("--out", default="tin")
+    ap.add_argument("--resume", action="store_true",
+                    help="skip tiles whose output file already exists (continue an interrupted run; "
+                         "existing files are still listed in meta.json)")
     args = ap.parse_args(argv)
 
     t_start = time.time()
@@ -1722,25 +1829,37 @@ def main(argv=None):
     else:
         bbox_abs = DEM_BOUNDS_ABS
 
-    tile_list = []
-    for z in levels:
-        for (x, y) in tiles_for_bbox(z, bbox_abs):
-            tile_list.append((z, x, y))
-    print(f"building {len(tile_list)} tiles across levels {levels} ...", flush=True)
-
     out_dir = ROOT / args.out
     written = {z: [] for z in levels}
+
+    tile_list = []
+    n_resumed = 0
+    for z in levels:
+        for (x, y) in tiles_for_bbox(z, bbox_abs):
+            if args.resume and (out_dir / str(z) / str(x) / f"{y}.bin").exists():
+                written[z].append(f"{x}_{y}")
+                n_resumed += 1
+                continue
+            tile_list.append((z, x, y))
+    if args.resume:
+        print(f"--resume: {n_resumed} existing tiles kept, {len(tile_list)} to build", flush=True)
+    print(f"building {len(tile_list)} tiles across levels {levels} ...", flush=True)
+
     total_verts = total_tris = total_bytes = 0
     worst_verts = 0
     n_done = 0
+    failed: list[tuple] = []
 
     global _ACTIVE_PROGRESS
     tile_prog = Progress("tiles", len(tile_list), "tiles")
     _ACTIVE_PROGRESS = tile_prog
 
-    def _record(z, x, y, data):
+    def _record(z, x, y, data, err):
         nonlocal total_verts, total_tris, total_bytes, worst_verts
-        if data is not None:
+        if err is not None:
+            failed.append((z, x, y))
+            plog(f"  ERROR tile ({z},{x},{y}) failed (build continues):\n    " + err.replace("\n", "\n    "))
+        elif data is not None:
             tile_path = out_dir / str(z) / str(x)
             tile_path.mkdir(parents=True, exist_ok=True)
             (tile_path / f"{y}.bin").write_bytes(data)
@@ -1750,25 +1869,31 @@ def main(argv=None):
             total_bytes += len(data)
             worst_verts = max(worst_verts, info["nVerts"])
             written[z].append(f"{x}_{y}")
-        tile_prog.step(detail=f"z{z} {x}_{y} | {total_bytes / 1024 / 1024:.1f} MB")
+        tile_prog.step(detail=f"z{z} {x}_{y} | {total_bytes / 1024 / 1024:.1f} MB"
+                              + (f" | {len(failed)} FAILED" if failed else ""))
 
     try:
         if args.procs <= 1:
             for (z, x, y) in tile_list:
-                data = build_tile(z, x, y, level_ctxs[z], dem_sampler)
+                try:
+                    data, err = build_tile(z, x, y, level_ctxs[z], dem_sampler), None
+                except Exception as e:  # noqa: BLE001 -- one bad tile must never kill the run
+                    import traceback
+                    data, err = None, f"{e}\n{traceback.format_exc(limit=3)}"
                 n_done += 1
-                _record(z, x, y, data)
+                _record(z, x, y, data, err)
         else:
             print(f"  spawning {args.procs} workers (each loads its own DEM copy; first tiles may lag) ...",
                   flush=True)
             with multiprocessing.Pool(processes=args.procs, initializer=_pool_init,
                                        initargs=(level_ctxs, str(ROOT / "rogaland_10m.tif"))) as pool:
-                for (z, x, y, data) in pool.imap_unordered(_pool_build_tile, tile_list, chunksize=1):
+                for (z, x, y, data, err) in pool.imap_unordered(_pool_build_tile, tile_list, chunksize=1):
                     n_done += 1
-                    _record(z, x, y, data)
+                    _record(z, x, y, data, err)
     finally:
         _ACTIVE_PROGRESS = None
-    tile_prog.done(f"{total_bytes / 1024 / 1024:.1f} MB, worst tile {worst_verts:,} verts")
+    tile_prog.done(f"{total_bytes / 1024 / 1024:.1f} MB, worst tile {worst_verts:,} verts"
+                   + (f", {len(failed)} FAILED" if failed else ""))
 
     print("writing footprints.bin ...", flush=True)
     fpr_bytes = build_footprints(gctx)
@@ -1790,7 +1915,12 @@ def main(argv=None):
     print(f"SUMMARY: {n_written} tiles written, {total_verts:,} verts, {total_tris:,} tris, "
           f"{total_bytes/1024/1024:.2f} MB tin/, footprints.bin {len(fpr_bytes)/1024/1024:.2f} MB, "
           f"worst tile {worst_verts:,} verts, wall time {elapsed:.1f}s", flush=True)
+    if failed:
+        print(f"FAILED TILES ({len(failed)}): {failed} -- meta.json excludes them; "
+              f"fix and rerun with --resume to fill the gaps", flush=True)
     print("=" * 60, flush=True)
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
