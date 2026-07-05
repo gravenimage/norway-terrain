@@ -666,7 +666,20 @@ def prepare_constraints(
     # are deterministic across tiles and must NOT be re-rounded (rounding
     # them off-segment would reintroduce the same problem).
     merged = shapely.set_precision(merged, quant)
-    merged = shapely.node(merged)
+    # GEOS iterated noding can fail to converge on pathological dense
+    # linework (seen once on a full-region coastal tile). Retry at coarser
+    # snap precisions -- a coarser lattice loses < 1 m of constraint fidelity
+    # on a tile that is already degenerate at 1 cm, vs failing the tile.
+    try:
+        merged = shapely.node(merged)
+    except Exception:
+        for retry_quant in (0.1, 1.0):
+            try:
+                merged = shapely.set_precision(merged, retry_quant)
+                merged = shapely.node(merged)
+                break
+            except Exception:
+                continue
     chains = list(_iter_lines(merged))
 
     points: list[tuple[float, float]] = []

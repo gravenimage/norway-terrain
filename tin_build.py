@@ -1285,7 +1285,19 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
     lake_defs = [d for d in lctx.lakes if d["poly"].intersects(qbox)]
     river_defs = [d for d in lctx.river_polys if d["poly"].intersects(qbox)]
     stream_defs = [s for s in lctx.streams if s["water_poly"].intersects(qbox)]
-    sea_defs = clip_list(lctx.sea)
+    # Sea polys are REGION-scale (one polygon can span the whole ocean), so
+    # unlike the small per-feature lakes/streams they must be CLIPPED to the
+    # tile query box, not just filtered -- otherwise every coastal tile drags
+    # a ~100k-vert polygon through buffer(-2), bounds-wide interior grids and
+    # border unions (observed: 90 s/tile on archipelago tiles, 60x slowdown).
+    # The artificial clip edges lie on the qbox (50 m OUTSIDE the tile), so
+    # prepare_constraints' tile clip removes them from the constraint set.
+    sea_defs = []
+    for p in lctx.sea:
+        if p.intersects(qbox):
+            for pp in _polys_of(p.intersection(qbox)):
+                if not pp.is_empty and pp.area >= 100.0:
+                    sea_defs.append(pp)
 
     # prepare_constraints takes LINES/RINGS (its documented contract), so pass
     # feature *boundaries*. Passing polygons would make its clip step emit
@@ -1436,8 +1448,8 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
 
     for poly in sea_defs:
         minx, miny, maxx, maxy = poly.bounds
-        xs = np.arange(minx, maxx, lake_grid_step)
-        ys = np.arange(miny, maxy, lake_grid_step)
+        xs = np.arange(math.ceil(minx / lake_grid_step) * lake_grid_step, maxx, lake_grid_step)
+        ys = np.arange(math.ceil(miny / lake_grid_step) * lake_grid_step, maxy, lake_grid_step)
         if len(xs) == 0 or len(ys) == 0:
             continue
         xx, yy = np.meshgrid(xs, ys)
