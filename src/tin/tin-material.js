@@ -10,9 +10,11 @@
 import * as THREE from 'three';
 import { roadMaskUniformsGLSL, roadMaskFunctionGLSL } from '../client/shaders/road-mask-glsl.js';
 
-// Material table, indices 0..10 (see 00-overview.md). Index 11 is a spare slot for
-// uPalette's fixed vec3[12] uniform array; the skirt material (255) is special-cased
-// directly in the fragment shader rather than looked up through the palette.
+// Material table, indices 0..11 (see 00-overview.md plus USER-REPORTED ISSUE #5:
+// mat 11 = SEA, added by the concurrent pipeline change for flat z=0 ocean on
+// TIN1 tiles). uPalette is a fixed vec3[12] uniform array; the skirt material
+// (255) is special-cased directly in the fragment shader rather than looked up
+// through the palette.
 const MATERIAL_COLORS = [
   '#56637a', // 0  TERRAIN
   '#ff5252', // 1  ROAD_MOTORWAY
@@ -25,7 +27,7 @@ const MATERIAL_COLORS = [
   '#4dc3ff', // 8  WATER_RIVER
   '#7adfff', // 9  WATER_STREAM
   '#6a8f5f', // 10 WATER_BANK
-  '#141414', // 11 spare/unused
+  '#2e4560', // 11 SEA (dim blue-grey wireframe line colour)
 ];
 
 /**
@@ -242,12 +244,14 @@ void main() {
     float diff = clamp(dot(N, normalize(uSun)), 0.0, 1.0);
 
     vec3 shadedCol;
-    if (m == 7 || m == 8 || m == 9) {
-      // Lake / river / stream: flat colour by class, lambert, plus a cheap
-      // fresnel-ish brightening toward pale blue at grazing angles.
-      vec3 waterCol = (m == 7) ? vec3(0.1686, 0.3647, 0.5608) :
-                      (m == 8) ? vec3(0.2000, 0.4078, 0.6039) :
-                                 vec3(0.2392, 0.4510, 0.6235);
+    if (m == 7 || m == 8 || m == 9 || m == 11) {
+      // Lake / river / stream / sea: flat colour by class, lambert, plus a cheap
+      // fresnel-ish brightening toward pale blue at grazing angles (mat 11 SEA
+      // reuses the old viewer's flat-ocean base colour, see USER-REPORTED ISSUE #5).
+      vec3 waterCol = (m == 7)  ? vec3(0.1686, 0.3647, 0.5608) :
+                      (m == 8)  ? vec3(0.2000, 0.4078, 0.6039) :
+                      (m == 11) ? vec3(0.10, 0.18, 0.28) :
+                                  vec3(0.2392, 0.4510, 0.6235);
       vec3 shadedWater = waterCol * (0.40 + 0.70 * diff);
       vec3 V = normalize(cameraPosition - vWorld);
       float fres = pow(1.0 - abs(dot(V, N)), 3.0) * 0.35;

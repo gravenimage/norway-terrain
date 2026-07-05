@@ -39,6 +39,182 @@ const EXACT_COMMANDS = [
   'uv run --with numpy --with rasterio --with shapely --with scipy --with triangle python tin_build.py --subset byrkjedal --levels 5 6',
 ].join('\n');
 
+// ---------------------------------------------------------------------------
+// USER-REPORTED ISSUE #3 ("no loading feedback"): a small, non-modal corner
+// panel tracking the handful of large assets tin.html fetches on startup
+// (tin/meta.json, terrain tiles, osm.bin, buildings.bin, forest.bin,
+// footprints.bin), with byte-level percentage for the big binaries via
+// streaming fetch (response.body reader + Content-Length) and a stage-text
+// slot for post-download parse steps. Every tin-* loader module already
+// accepts an injectable `fetchImpl` option (see tin-roadgrid.js/tin-
+// footprints.js/tin-buildings.js/tin-trees.js), so progress tracking is
+// wired in here by swapping in a tracking fetchImpl per asset rather than
+// touching any of those modules.
+// ---------------------------------------------------------------------------
+
+const LOADING_ITEMS = [
+  ['meta', 'tin/meta.json'],
+  ['tiles', 'terrain tiles'],
+  ['osm', 'osm.bin (roads)'],
+  ['buildings', 'buildings.bin'],
+  ['forest', 'forest.bin (forest)'],
+  ['footprints', 'footprints.bin'],
+];
+
+const TERMINAL_LOADING_STATUSES = new Set(['done', 'error']);
+
+/** Formats a byte count as a short human string ("13.2 MB", "930 KB", "412 B") for the loading overlay. */
+function formatBytes(n) {
+  if (!n) return '0 B';
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)} MB`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(0)} KB`;
+  return `${Math.round(n)} B`;
+}
+
+/**
+ * Creates the loading-progress overlay + tracker. Returns `{ state, setItem, trackedFetch, hide }`:
+ * `state` is the live object assigned to `window.__tin.loading` (`{ done, items }`, mutated in
+ * place so callers/tests always see the latest snapshot by reference); `setItem(key, patch)`
+ * merges a status update and re-renders; `trackedFetch(key)` returns a `(url, opts) => Response`
+ * function suitable for any tin-* module's `fetchImpl` option, reporting streamed byte progress
+ * for that one asset; `hide()` fades and removes the DOM panel (state itself is left alone so
+ * late-running assertions can still read `state.done`/`state.items`).
+ *
+ * Visually mirrors showMissingTilesOverlay's dark rounded panel, but stays a small corner panel
+ * (not a full-screen modal) so it never blocks first paint — terrain/tiles render as soon as
+ * they arrive regardless of overlay state — and auto-hides once every tracked item has settled
+ * (loaded or failed; a failed *optional* asset still counts as settled, matching this codebase's
+ * "never let a missing optional asset break bootstrap" convention elsewhere in this file).
+ */
+function createLoadingTracker() {
+  const state = { done: false, items: {} };
+  for (const [key, label] of LOADING_ITEMS) {
+    state.items[key] = { label, status: 'pending', loaded: 0, total: 0 };
+  }
+
+  let panelEl = null;
+  let hideTimer = null;
+
+  function statusIcon(status) {
+    if (status === 'done') return '✓';
+    if (status === 'error') return '⚠';
+    return '…';
+  }
+
+  function statusText(item) {
+    switch (item.status) {
+      case 'done': return 'done';
+      case 'error': return 'failed (skipped)';
+      case 'parsing': return item.note || 'parsing…';
+      case 'loading':
+        if (item.total) {
+          const pct = Math.min(100, Math.round((item.loaded / item.total) * 100));
+          return `${pct}% (${formatBytes(item.loaded)}/${formatBytes(item.total)})`;
+        }
+        return item.loaded ? `${formatBytes(item.loaded)}…` : 'loading…';
+      default: return 'pending';
+    }
+  }
+
+  function render() {
+    if (!panelEl) {
+      panelEl = document.createElement('div');
+      panelEl.id = 'tin-loading-overlay';
+      panelEl.style.cssText = 'position:fixed;left:8px;bottom:8px;max-width:300px;padding:8px 10px;'
+        + 'background:rgba(0,0,0,.55);border-radius:6px;font:12px/1.5 system-ui,sans-serif;'
+        + 'color:#cdd;z-index:9998;transition:opacity .4s ease;pointer-events:none;';
+      document.body.appendChild(panelEl);
+    }
+    const rows = LOADING_ITEMS.map(([key]) => {
+      const item = state.items[key];
+      const color = item.status === 'error' ? '#f88' : item.status === 'done' ? '#8f8' : '#9ec7ff';
+      return `<div>${statusIcon(item.status)} ${item.label}: <span style="color:${color}">${statusText(item)}</span></div>`;
+    }).join('');
+    panelEl.innerHTML = `<div style="font-weight:600;color:#f4c96b;margin-bottom:4px;">Loading assets</div>${rows}`;
+  }
+
+  function hide() {
+    if (!panelEl) return;
+    const el = panelEl;
+    el.style.opacity = '0';
+    setTimeout(() => el.remove(), 450);
+    panelEl = null;
+  }
+
+  function setItem(key, patch) {
+    const cur = state.items[key];
+    if (!cur) return;
+    if (cur.status === 'error' && patch.status === 'done') return; // error is terminal
+    state.items[key] = { ...cur, ...patch };
+    const allSettled = LOADING_ITEMS.every(([k]) => TERMINAL_LOADING_STATUSES.has(state.items[k].status));
+    state.done = allSettled;
+    render();
+    if (allSettled && !hideTimer) {
+      hideTimer = setTimeout(hide, 700);
+    }
+  }
+
+  /**
+   * Wraps `fetch` with byte-level progress reporting for one loading-overlay item, returning a
+   * fetchImpl-compatible function (`(url, opts) => Promise<Response>`) suitable for the
+   * `fetchImpl` option every tin-* loader module already accepts. Reads the response body via
+   * its stream reader (tracking Content-Length-relative percentage as chunks arrive), then
+   * reconstructs a plain `Response` from the fully-read bytes so callers can still use
+   * `.ok`/`.json()`/`.arrayBuffer()` exactly as if this were the original fetch.
+   */
+  function trackedFetch(key) {
+    return async (url, opts) => {
+      setItem(key, { status: 'loading', loaded: 0, total: 0 });
+      let res;
+      try {
+        res = await fetch(url, opts);
+      } catch (e) {
+        setItem(key, { status: 'error' });
+        throw e;
+      }
+      if (!res.ok || !res.body) {
+        setItem(key, { status: res.ok ? 'parsing' : 'error' });
+        return res;
+      }
+      const total = Number(res.headers.get('content-length')) || 0;
+      const reader = res.body.getReader();
+      const chunks = [];
+      let loaded = 0;
+      let lastRender = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        loaded += value.byteLength;
+        const now = performance.now();
+        if (now - lastRender > 80 || (total && loaded >= total)) {
+          lastRender = now;
+          setItem(key, { status: 'loading', loaded, total });
+        }
+      }
+      const bytes = new Uint8Array(loaded);
+      let cursor = 0;
+      for (const c of chunks) { bytes.set(c, cursor); cursor += c.byteLength; }
+
+      // Stage text for the post-download parse step. forest.bin's seed count sits right after
+      // the 4-byte magic (see forest-parse.js's parseForestBuffer), so it's peeked here for a
+      // concrete "parsing forest seeds: N..." message rather than a generic one.
+      let note = 'parsing…';
+      if (key === 'forest' && bytes.byteLength >= 8) {
+        try {
+          const n = new DataView(bytes.buffer).getUint32(4, true);
+          note = `parsing forest seeds: ${n.toLocaleString()}…`;
+        } catch { /* keep generic note */ }
+      }
+      setItem(key, { status: 'parsing', loaded: bytes.byteLength, total: total || bytes.byteLength, note });
+
+      return new Response(bytes.buffer, { status: res.status, statusText: res.statusText });
+    };
+  }
+
+  return { state, setItem, trackedFetch, hide };
+}
+
 /**
  * Renders a fixed-position, centered overlay explaining that TIN tiles are generated
  * on demand and never committed, with the exact commands to build the Byrkjedal dev
@@ -141,15 +317,24 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   controls.maxDistance = 150000;
   controls.maxPolarAngle = Math.PI * 0.49;
   controls.zoomSpeed = 1.6;
+  controls.panSpeed = 1.0; // overwritten every frame by updateAdaptivePan() below (fix #1)
   controls.update();
+
+  const loading = createLoadingTracker();
 
   // Dev/e2e debug handle: the Playwright smoke test polls window.__tin.stats, and
   // flyTo lets QA screenshot scripts jump the camera to known centred-world
   // coordinates (e.g. a point on a specific road) without reverse-engineering
-  // MapControls' drag/zoom deltas. Not part of any public API — do not depend on
-  // it from production code paths.
+  // MapControls' drag/zoom deltas. `controls`/`camera` are exposed too so QA
+  // scripts can measure pan/zoom behaviour (e.g. controls.target movement per
+  // drag) without re-deriving MapControls' internals. `loading` is the live
+  // state object for USER-REPORTED ISSUE #3's loading overlay. Not part of any
+  // public API — do not depend on it from production code paths.
   window.__tin = {
     stats: { drawn: 0, verts: 0, cacheSize: 0, fps: 0 },
+    loading: loading.state,
+    controls,
+    camera,
     flyTo(x, y, alt = 200, southOffset = 150) {
       camera.position.set(x, y - southOffset, alt);
       controls.target.set(x, y, 0);
@@ -167,16 +352,25 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   // (see 00-overview.md). Probe tin/meta.json explicitly before wiring any tile
   // fetching so a missing build shows a friendly overlay with the exact build
   // commands rather than surfacing as a console error or a silently empty page.
+  loading.setItem('meta', { status: 'loading' });
   let metaOk = false;
   try {
     const probe = await fetch('tin/meta.json');
     metaOk = probe.ok;
+    if (metaOk) {
+      const total = Number(probe.headers.get('content-length')) || 0;
+      loading.setItem('meta', { status: 'done', loaded: total, total });
+    } else {
+      loading.setItem('meta', { status: 'error' });
+    }
   } catch {
     metaOk = false;
+    loading.setItem('meta', { status: 'error' });
   }
 
   if (!metaOk) {
     showMissingTilesOverlay();
+    loading.hide();
     startIdleLoop({ renderer, scene, camera, controls });
     return;
   }
@@ -191,20 +385,29 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   // no markings) and the same objects are mutated in place once osm.bin parses, so
   // merging them into material.uniforms now (by reference) is enough to pick up the
   // live update with no further wiring.
-  const tinRoadGrid = createTinRoadGrid({ THREE });
+  const tinRoadGrid = createTinRoadGrid({ THREE, fetchImpl: loading.trackedFetch('osm') });
   Object.assign(material.uniforms, tinRoadGrid.uniforms);
-  tinRoadGrid.ready.catch((e) => console.warn('[tin] road grid failed to load', e));
+  tinRoadGrid.ready
+    .then(() => loading.setItem('osm', { status: 'done' }))
+    .catch((e) => { loading.setItem('osm', { status: 'error' }); console.warn('[tin] road grid failed to load', e); });
 
   // Buildings + trees (06-shaded-viewer.md F2). footprints.bin (FPR1) gates both:
   // buildings drop any instance whose centre falls in a road/water polygon at
   // load time, trees drop seeds the same way at per-cell build time. Both
   // loaders await tinFootprints.ready themselves, so construction order here
   // only matters for readability, not correctness.
-  const tinFootprints = createTinFootprints({});
-  const tinBuildings = createTinBuildings({ THREE, scene, elevationMax: ELEV_MAX });
-  const tinTrees = createTinTrees({ THREE, scene, roadUniforms: tinRoadGrid.uniforms, elevationMax: ELEV_MAX });
-  tinBuildings.load(tinFootprints).catch((e) => console.warn('[tin] buildings failed to load', e));
-  tinTrees.load(tinFootprints).catch((e) => console.warn('[tin] trees failed to load', e));
+  const tinFootprints = createTinFootprints({ fetchImpl: loading.trackedFetch('footprints') });
+  tinFootprints.ready
+    .then(() => loading.setItem('footprints', { status: 'done' }))
+    .catch((e) => loading.setItem('footprints', { status: 'error' }));
+  const tinBuildings = createTinBuildings({ THREE, scene, elevationMax: ELEV_MAX, fetchImpl: loading.trackedFetch('buildings') });
+  const tinTrees = createTinTrees({ THREE, scene, roadUniforms: tinRoadGrid.uniforms, elevationMax: ELEV_MAX, fetchImpl: loading.trackedFetch('forest') });
+  tinBuildings.load(tinFootprints)
+    .then(() => loading.setItem('buildings', { status: 'done' }))
+    .catch((e) => { loading.setItem('buildings', { status: 'error' }); console.warn('[tin] buildings failed to load', e); });
+  tinTrees.load(tinFootprints)
+    .then(() => loading.setItem('forest', { status: 'done' }))
+    .catch((e) => { loading.setItem('forest', { status: 'error' }); console.warn('[tin] trees failed to load', e); });
 
   const tinSource = createTinSource({ material });
   const meta = await tinSource.metaReady;
@@ -261,6 +464,8 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   const bldRangeVEl = document.getElementById('bldRangev');
   const treeRangeEl = document.getElementById('treeRange');
   const treeRangeVEl = document.getElementById('treeRangev');
+  const treeDensityEl = document.getElementById('treeDensity');
+  const treeDensityVEl = document.getElementById('treeDensityv');
 
   modeEl.addEventListener('change', () => {
     material.uniforms.uMode.value = Number(modeEl.value);
@@ -296,6 +501,11 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     treeRangeVEl.textContent = treeRangeEl.value;
     tinTrees.setRange(treeRangeMetres);
   });
+  treeDensityEl.addEventListener('input', () => {
+    const value = Number(treeDensityEl.value);
+    treeDensityVEl.textContent = String(value);
+    tinTrees.setDensity(value);
+  });
   tinBuildings.setRange(bldRangeMetres);
   tinTrees.setRange(treeRangeMetres);
 
@@ -327,6 +537,36 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   let fpsAccum = 0;
   let fps = 0;
 
+  // USER-REPORTED ISSUE #1 ("pan sensitivity"): standard map-app feel wants pan distance
+  // roughly proportional to altitude above ground, so a full-screen drag covers about the
+  // same *fraction* of the visible ground at any height instead of MapControls' default
+  // fixed panSpeed feeling twitchy up close and sluggish from way up. Altitude is estimated
+  // as camera height above controls.target's z — cheap, and target.z tracks ground level
+  // closely in practice: MapControls' pan (screenSpacePanning=false) offsets camera and
+  // target together by a vector orthogonal to camera.up, so panning alone doesn't drift
+  // target.z away from the ground it started on; only an explicit re-target (flyTo, or a
+  // future "recentre on terrain" feature) would move it. Clamped to [0.2, 5.0] per the fix's
+  // spec so panSpeed never collapses to ~0 at ground level or runs away at extreme altitude.
+  function updateAdaptivePan() {
+    const altitude = Math.max(1, camera.position.z - controls.target.z);
+    controls.panSpeed = Math.min(5.0, Math.max(0.2, altitude / 1000));
+  }
+
+  // USER-REPORTED ISSUE #4 ("fog too strong"): a fixed 60 km fog-far made it impossible to
+  // zoom out and see the whole region (Rogaland is ~200 km across) — anything past 60 km
+  // vanished into the fog colour. Recomputed every frame from camera-to-target distance so
+  // zooming out pushes the fog wall back with it (floored at 45 km so low-altitude fog still
+  // looks like it always did), with fogNear kept at half of fogFar to preserve the existing
+  // near/far fog-ramp shape (mirrors how uFogNear/uFogFar are already wired as mutable
+  // uniforms in tin-material.js's createTinMaterial).
+  function updateAdaptiveFog() {
+    const camTargetDist = camera.position.distanceTo(controls.target);
+    const fogFar = Math.max(45000, 3.0 * camTargetDist);
+    const fogNear = 0.5 * fogFar;
+    material.uniforms.uFogFar.value = fogFar;
+    material.uniforms.uFogNear.value = fogNear;
+  }
+
   /**
    * Per-frame tick: advances controls/frustum, runs one LOD selection pass, mirrors
    * stats into the HUD DOM and window.__tin.stats (read by the Playwright smoke
@@ -346,8 +586,10 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
       fpsAccum = 0;
     }
 
+    updateAdaptivePan();
     controls.update();
     camera.updateMatrixWorld();
+    updateAdaptiveFog();
     culler.update(camera);
     tinLod.update();
     tinBuildings.cull({ camera, frustum: culler.frustum, rangeMetres: bldRangeMetres });
@@ -365,7 +607,13 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     ccountEl.textContent = String(stats.cacheSize);
     fpsEl.textContent = String(fps);
     bcountEl.textContent = `${bldStats.kept.toLocaleString()} (${bldStats.skippedFootprint.toLocaleString()} blocked)`;
-    trcountEl.textContent = `${treeStats.instancesLive.toLocaleString()} live / ${treeStats.seeds.toLocaleString()} seeds in ${treeStats.cellsLive} cells`;
+    trcountEl.textContent = `${treeStats.instancesLive.toLocaleString()} live / ${treeStats.seeds.toLocaleString()} seeds in ${treeStats.cellsLive} cells (density ${treeStats.density})`;
+
+    // "tiles" loading-overlay item settles on the first frame anything is actually drawn —
+    // per-tile byte tracking would be noisy (hundreds of small requests) for little benefit.
+    if (loading.state.items.tiles.status !== 'done' && stats.drawn > 0) {
+      loading.setItem('tiles', { status: 'done' });
+    }
 
     renderer.render(scene, camera);
   }
