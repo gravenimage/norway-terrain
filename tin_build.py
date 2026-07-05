@@ -823,20 +823,35 @@ def build_global_context(*, osm_bin_path, osm_raw_path, water_json_path, dem_sam
 
     print("C0: carving streams ...", flush=True)
     stream_lines = [l for l in lines if l["kind"] == "stream"]
-    lake_river_union = unary_union([d["poly"] for d in lakes] + [d["poly"] for d in river_polys]) \
-        if (lakes or river_polys) else Polygon()
+    # Subtract via STRtree-scoped candidates, NOT one region-wide union: a
+    # .difference() against a union of ~100k lake polygons traverses the
+    # whole geometry per call, which turned full-region carving into a
+    # multi-day step (found on the first full build). Differencing against
+    # only bbox-intersecting candidates is mathematically identical (disjoint
+    # bboxes cannot overlap) and runs in milliseconds per stream.
+    lr_polys = [d["poly"] for d in lakes] + [d["poly"] for d in river_polys]
+    lr_tree = shapely.STRtree(lr_polys) if lr_polys else None
+    corr_polys = [p for polys in corridors_by_class.values() for p in polys]
+    corr_tree = shapely.STRtree(corr_polys) if corr_polys else None
+
+    def _scoped_difference(poly, tree, geoms):
+        if tree is None or poly.is_empty:
+            return poly
+        idx = tree.query(poly)
+        if len(idx) == 0:
+            return poly
+        return poly.difference(unary_union([geoms[i] for i in idx]))
+
     streams = []
-    for sl in stream_lines:
+    for si, sl in enumerate(stream_lines):
+        if si and si % 5000 == 0:
+            print(f"  ... {si}/{len(stream_lines)} streams", flush=True)
         axis = tin_geom.waterway_axis(sl["pts"], "stream", sl.get("width"), dem_sampler)
         bands = tin_geom.stream_bands(axis)
-        water_poly = bands["water_poly"]
-        bank_poly = bands["bank_poly"]
-        if not lake_river_union.is_empty:
-            water_poly = water_poly.difference(lake_river_union)
-            bank_poly = bank_poly.difference(lake_river_union)
-        if not corridor_union.is_empty:
-            water_poly = water_poly.difference(corridor_union)
-            bank_poly = bank_poly.difference(corridor_union)
+        water_poly = _scoped_difference(bands["water_poly"], lr_tree, lr_polys)
+        bank_poly = _scoped_difference(bands["bank_poly"], lr_tree, lr_polys)
+        water_poly = _scoped_difference(water_poly, corr_tree, corr_polys)
+        bank_poly = _scoped_difference(bank_poly, corr_tree, corr_polys)
         if water_poly.is_empty:
             continue
         water_profile_stations.append(axis["stations"])
