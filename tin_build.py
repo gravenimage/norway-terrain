@@ -77,6 +77,109 @@ MAT_SKIRT = 255
 MAX_TARGET_VERTS = 30_000
 MAX_HARD_VERTS = 45_000
 
+
+# ---------------------------------------------------------------------------
+# Console progress reporting
+# ---------------------------------------------------------------------------
+
+class Progress:
+    """Stage progress: live carriage-return bar on a TTY, periodic plain lines
+    when output is piped to a file (no \\r spam in logs). step() is cheap to
+    call per item; it throttles its own output (0.25 s on TTY, every 5% or
+    15 s otherwise)."""
+
+    def __init__(self, label, total, unit="items"):
+        self.label = label
+        self.total = max(int(total), 1)
+        self.unit = unit
+        self.n = 0
+        self.t0 = time.time()
+        self._t_last = 0.0
+        self._pct_last = -100.0
+        self._len_last = 0
+        self.tty = getattr(sys.stdout, "isatty", lambda: False)()
+
+    @staticmethod
+    def _fmt_secs(s):
+        s = int(max(s, 0))
+        if s >= 3600:
+            return f"{s // 3600}:{(s % 3600) // 60:02d}:{s % 60:02d}"
+        return f"{s // 60:02d}:{s % 60:02d}"
+
+    def step(self, k=1, detail=""):
+        self.n += k
+        now = time.time()
+        finished = self.n >= self.total
+        if self.tty:
+            if now - self._t_last < 0.25 and not finished:
+                return
+        else:
+            # Log mode: stay silent for stages that finish in seconds (their
+            # done() line is enough), then a line per 5% or 15 s.
+            if not finished and now - self.t0 < 5.0:
+                return
+            pct = 100.0 * self.n / self.total
+            if pct - self._pct_last < 5.0 and now - self._t_last < 15.0 and not finished:
+                return
+            self._pct_last = pct
+        self._t_last = now
+        frac = min(self.n / self.total, 1.0)
+        rate = self.n / max(now - self.t0, 1e-9)
+        eta = (self.total - self.n) / max(rate, 1e-9)
+        bar = ("#" * int(frac * 24)).ljust(24, "-")
+        msg = (f"  {self.label} [{bar}] {100 * frac:5.1f}% {self.n:,}/{self.total:,} {self.unit}"
+               f" | {rate:,.0f}/s | ETA {self._fmt_secs(eta)}")
+        if detail:
+            msg += f" | {detail}"
+        if self.tty:
+            pad = " " * max(self._len_last - len(msg), 0)
+            sys.stdout.write("\r" + msg + pad)
+            sys.stdout.flush()
+            self._len_last = len(msg)
+        else:
+            print(msg, flush=True)
+
+    def note(self, msg):
+        """Print a full line (e.g. a WARNING) without corrupting the live bar."""
+        if self.tty and self._len_last:
+            sys.stdout.write("\n")
+            self._len_last = 0
+        print(msg, flush=True)
+
+    def done(self, detail=""):
+        if self.tty and self._len_last:
+            sys.stdout.write("\n")
+            self._len_last = 0
+        msg = f"  {self.label}: {self.n:,} {self.unit} in {self._fmt_secs(time.time() - self.t0)}"
+        if detail:
+            msg += f" | {detail}"
+        print(msg, flush=True)
+
+
+_ACTIVE_PROGRESS: Optional[Progress] = None
+
+
+def plog(msg):
+    """Progress-aware print: routes through the active bar's note() so WARNING
+    lines don't get glued onto a live \\r bar. Plain print in pool workers."""
+    if _ACTIVE_PROGRESS is not None:
+        _ACTIVE_PROGRESS.note(msg)
+    else:
+        print(msg, flush=True)
+
+
+def _scoped_difference(poly, tree, geoms):
+    """poly minus only the STRtree candidates whose bboxes intersect it.
+    Identical result to differencing against the union of `geoms` (disjoint
+    bboxes cannot overlap) at a fraction of the cost -- differencing every
+    feature against one region-wide union was the multi-hour C0 pathology."""
+    if tree is None or poly.is_empty:
+        return poly
+    idx = tree.query(poly)
+    if len(idx) == 0:
+        return poly
+    return poly.difference(unary_union([geoms[i] for i in idx]))
+
 FPR_CELL_SIZE = 4000.0
 
 # Per-level feature filtering (03-tin-builder.md C1).
@@ -703,6 +806,7 @@ def build_global_context(*, osm_bin_path, osm_raw_path, water_json_path, dem_sam
                                            & (w["pts"][:, 1] >= by0) & (w["pts"][:, 1] <= by1))]
     print(f"  {len(ways)} road ways in scope", flush=True)
 
+    t_stage = time.time()
     print("C0: densifying ways + solving road profiles ...", flush=True)
     for w in ways:
         w["pts"] = _densify(w["pts"], 12.5)
@@ -710,6 +814,7 @@ def build_global_context(*, osm_bin_path, osm_raw_path, water_json_path, dem_sam
         [{"cls": w["cls"], "pts": w["pts"], "bridge": False} for w in ways], dem_sampler)
     for w, z in zip(ways, z_roads):
         w["z"] = z
+    print(f"  profiles solved for {len(ways):,} ways in {time.time() - t_stage:.1f}s", flush=True)
 
     print("C0: matching bridge/tunnel tags ...", flush=True)
     matcher = BridgeTunnelMatcher(osm_raw_path)
@@ -727,26 +832,36 @@ def build_global_context(*, osm_bin_path, osm_raw_path, water_json_path, dem_sam
     corridors_by_class: dict[int, list] = {c: [] for c in range(5)}
     banks_raw = []
     road_stations = []
+    prog = Progress("corridors", len(ways), "ways")
     for w in ways:
         info = tin_geom.road_corridor(w["pts"], w["z"], w["cls"])
         footprint_roads.append({"poly": info["poly"], "cls": w["cls"], "bridge": w["bridge"], "tunnel": w["tunnel"]})
         if not w["bridge"] and not w["tunnel"]:
             corridors_by_class[w["cls"]].append(info["poly"])
             road_stations.append(info["stations"])
+        prog.step()
+    prog.done()
+    t_stage = time.time()
     for cls, polys in corridors_by_class.items():
         if polys:
             merged = unary_union(polys)
             corridors_by_class[cls] = _polys_of(merged)
     corridor_union = unary_union([p for polys in corridors_by_class.values() for p in polys]) \
         if any(corridors_by_class.values()) else Polygon()
+    print(f"  corridor unions merged in {time.time() - t_stage:.1f}s", flush=True)
+    prog = Progress("road banks", len(flatten_ways), "ways")
     for w in flatten_ways:
         bank = tin_geom.road_bank(w["pts"], w["z"], w["cls"], dem_sampler)
         banks_raw.append(bank)
+        prog.step()
+    prog.done()
     road_banks = []
     if banks_raw:
+        t_stage = time.time()
         merged_banks = unary_union(banks_raw)
         merged_banks = merged_banks.difference(corridor_union) if not corridor_union.is_empty else merged_banks
         road_banks = _polys_of(merged_banks)
+        print(f"  bank union/difference in {time.time() - t_stage:.1f}s", flush=True)
 
     road_profile = tin_geom.ProfileField(road_stations) if road_stations else tin_geom.ProfileField([])
 
@@ -779,7 +894,21 @@ def build_global_context(*, osm_bin_path, osm_raw_path, water_json_path, dem_sam
     river_polys: list[dict] = []
     water_profile_stations = []
 
+    # STRtree-scoped corridor subtraction (NOT poly.difference(corridor_union):
+    # that walks the full ~13k-corridor union once per water polygon -- with
+    # ~104k polygons it was a multi-hour hidden hotspot on the full region).
+    corr_polys_all = [pp for polys in corridors_by_class.values() for pp in polys]
+    corr_tree = shapely.STRtree(corr_polys_all) if corr_polys_all else None
+    # Pre-built river-line geometries + STRtree (was: fresh LineString + full
+    # scan of all river lines per river polygon), and a per-line axis cache so
+    # each axis is solved once and its stations registered once.
+    river_geoms = [LineString(rl["pts"]) for rl in river_lines]
+    river_tree = shapely.STRtree(river_geoms) if river_geoms else None
+    axis_cache: dict[int, dict] = {}
+
+    prog = Progress("water polys", len(polygons), "polys")
     for p in polygons:
+        prog.step(detail=f"{len(lakes):,} lakes, {len(river_polys)} river polys kept")
         outer = np.asarray(p["outer"], dtype=np.float64)
         holes = [np.asarray(h, dtype=np.float64) for h in p.get("inners", [])]
         try:
@@ -790,20 +919,23 @@ def build_global_context(*, osm_bin_path, osm_raw_path, water_json_path, dem_sam
             continue
         if poly.is_empty:
             continue
-        if not corridor_union.is_empty:
-            poly = poly.difference(corridor_union)
+        poly = _scoped_difference(poly, corr_tree, corr_polys_all)
         if poly.is_empty:
             continue
         if p["wkind"] == "river":
             # find an intersecting waterway=river line to serve as the carve axis
             axis = None
-            for rl in river_lines:
-                line = LineString(rl["pts"])
-                if line.intersects(poly.buffer(5.0)):
-                    ax = tin_geom.waterway_axis(rl["pts"], "river", rl.get("width"), dem_sampler)
-                    axis = ax
-                    water_profile_stations.append(ax["stations"])
-                    break
+            if river_tree is not None:
+                pb = poly.buffer(5.0)
+                for ri in river_tree.query(pb):
+                    ri = int(ri)
+                    if river_geoms[ri].intersects(pb):
+                        if ri not in axis_cache:
+                            rl = river_lines[ri]
+                            axis_cache[ri] = tin_geom.waterway_axis(rl["pts"], "river", rl.get("width"), dem_sampler)
+                            water_profile_stations.append(axis_cache[ri]["stations"])
+                        axis = axis_cache[ri]
+                        break
             if axis is None:
                 level = tin_geom.lake_level(poly if isinstance(poly, Polygon) else _polys_of(poly)[0], dem_sampler)
                 if level >= 1.0:
@@ -818,45 +950,30 @@ def build_global_context(*, osm_bin_path, osm_raw_path, water_json_path, dem_sam
                 if level < 1.0:
                     continue
                 lakes.append({"poly": part, "level": level})
-
-    print(f"  {len(lakes)} lakes, {len(river_polys)} river polygons kept", flush=True)
+    prog.done(f"{len(lakes):,} lakes, {len(river_polys)} river polygons kept")
 
     print("C0: carving streams ...", flush=True)
     stream_lines = [l for l in lines if l["kind"] == "stream"]
-    # Subtract via STRtree-scoped candidates, NOT one region-wide union: a
-    # .difference() against a union of ~100k lake polygons traverses the
-    # whole geometry per call, which turned full-region carving into a
-    # multi-day step (found on the first full build). Differencing against
-    # only bbox-intersecting candidates is mathematically identical (disjoint
-    # bboxes cannot overlap) and runs in milliseconds per stream.
+    # STRtree-scoped subtraction here too (see _scoped_difference) -- the
+    # original region-wide-union differences made this step take days.
     lr_polys = [d["poly"] for d in lakes] + [d["poly"] for d in river_polys]
     lr_tree = shapely.STRtree(lr_polys) if lr_polys else None
-    corr_polys = [p for polys in corridors_by_class.values() for p in polys]
-    corr_tree = shapely.STRtree(corr_polys) if corr_polys else None
-
-    def _scoped_difference(poly, tree, geoms):
-        if tree is None or poly.is_empty:
-            return poly
-        idx = tree.query(poly)
-        if len(idx) == 0:
-            return poly
-        return poly.difference(unary_union([geoms[i] for i in idx]))
 
     streams = []
-    for si, sl in enumerate(stream_lines):
-        if si and si % 5000 == 0:
-            print(f"  ... {si}/{len(stream_lines)} streams", flush=True)
+    prog = Progress("streams", len(stream_lines), "streams")
+    for sl in stream_lines:
+        prog.step(detail=f"{len(streams):,} carved")
         axis = tin_geom.waterway_axis(sl["pts"], "stream", sl.get("width"), dem_sampler)
         bands = tin_geom.stream_bands(axis)
         water_poly = _scoped_difference(bands["water_poly"], lr_tree, lr_polys)
         bank_poly = _scoped_difference(bands["bank_poly"], lr_tree, lr_polys)
-        water_poly = _scoped_difference(water_poly, corr_tree, corr_polys)
-        bank_poly = _scoped_difference(bank_poly, corr_tree, corr_polys)
+        water_poly = _scoped_difference(water_poly, corr_tree, corr_polys_all)
+        bank_poly = _scoped_difference(bank_poly, corr_tree, corr_polys_all)
         if water_poly.is_empty:
             continue
         water_profile_stations.append(axis["stations"])
         streams.append({"water_poly": water_poly, "bank_poly": bank_poly, "axis": axis})
-    print(f"  {len(streams)} stream segments carved", flush=True)
+    prog.done(f"{len(streams):,} stream segments carved")
 
     water_profile = tin_geom.ProfileField(water_profile_stations) if water_profile_stations else tin_geom.ProfileField([])
 
@@ -1141,8 +1258,8 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
             break
         cur_tol *= 1.5
     if cur_tol != tol:
-        print(f"  WARNING tile ({z},{x},{y}): raised interior tol {tol:.2f} -> {cur_tol:.2f} m "
-              f"({len(terrain_pts)} terrain pts, est {n_est})", flush=True)
+        plog(f"  WARNING tile ({z},{x},{y}): raised interior tol {tol:.2f} -> {cur_tol:.2f} m "
+             f"({len(terrain_pts)} terrain pts, est {n_est})")
 
     # Keep interior points strictly INSIDE the tile by more than one uint16 xy
     # quantum. Two failure modes both put per-tile-nondeterministic vertices
@@ -1260,7 +1377,7 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
     inside = (cxs >= dem_x0 - 1e-6) & (cxs <= dem_x1 + 1e-6) & (cys >= dem_y0 - 1e-6) & (cys <= dem_y1 + 1e-6)
     n_dropped = int((~inside).sum())
     if len(tris) > 0 and n_dropped / len(tris) > 0.01:
-        print(f"WARNING tile ({z},{x},{y}): dropped {n_dropped}/{len(tris)} out-of-tile triangles", flush=True)
+        plog(f"WARNING tile ({z},{x},{y}): dropped {n_dropped}/{len(tris)} out-of-tile triangles")
     tris = tris[inside]
 
     # --- f) z assignment by provenance ---
@@ -1581,16 +1698,23 @@ def main(argv=None):
         print(f"subset bbox (centred): {bbox_centred}", flush=True)
 
     print("loading DEM ...", flush=True)
+    t_dem = time.time()
     dem_sampler = build_dem_sampler(ROOT / "rogaland_10m.tif")
+    print(f"  DEM loaded in {time.time() - t_dem:.1f}s", flush=True)
 
     gctx = build_global_context(
         osm_bin_path=ROOT / "osm.bin", osm_raw_path=ROOT / "osm_raw.json",
         water_json_path=ROOT / "water_features.json", dem_sampler=dem_sampler,
         bbox_centred=bbox_centred,
     )
+    print(f"C0 complete in {Progress._fmt_secs(time.time() - t_start)} total", flush=True)
 
     print("building per-level feature contexts ...", flush=True)
-    level_ctxs = {z: build_level_context(gctx, z) for z in levels}
+    level_ctxs = {}
+    for z in levels:
+        t_lvl = time.time()
+        level_ctxs[z] = build_level_context(gctx, z)
+        print(f"  level {z}: {time.time() - t_lvl:.1f}s", flush=True)
 
     if bbox_centred is not None:
         bbox_abs = (bbox_centred[0] + CENTER_X, bbox_centred[1] + CENTER_Y,
@@ -1610,12 +1734,13 @@ def main(argv=None):
     worst_verts = 0
     n_done = 0
 
-    if args.procs <= 1:
-        for (z, x, y) in tile_list:
-            data = build_tile(z, x, y, level_ctxs[z], dem_sampler)
-            n_done += 1
-            if data is None:
-                continue
+    global _ACTIVE_PROGRESS
+    tile_prog = Progress("tiles", len(tile_list), "tiles")
+    _ACTIVE_PROGRESS = tile_prog
+
+    def _record(z, x, y, data):
+        nonlocal total_verts, total_tris, total_bytes, worst_verts
+        if data is not None:
             tile_path = out_dir / str(z) / str(x)
             tile_path.mkdir(parents=True, exist_ok=True)
             (tile_path / f"{y}.bin").write_bytes(data)
@@ -1625,28 +1750,25 @@ def main(argv=None):
             total_bytes += len(data)
             worst_verts = max(worst_verts, info["nVerts"])
             written[z].append(f"{x}_{y}")
-            if n_done % 10 == 0 or n_done == len(tile_list):
-                print(f"  [{n_done}/{len(tile_list)}] tiles built ({total_bytes/1024/1024:.1f} MB so far)",
-                      flush=True)
-    else:
-        with multiprocessing.Pool(processes=args.procs, initializer=_pool_init,
-                                   initargs=(level_ctxs, str(ROOT / "rogaland_10m.tif"))) as pool:
-            for (z, x, y, data) in pool.imap_unordered(_pool_build_tile, tile_list, chunksize=1):
+        tile_prog.step(detail=f"z{z} {x}_{y} | {total_bytes / 1024 / 1024:.1f} MB")
+
+    try:
+        if args.procs <= 1:
+            for (z, x, y) in tile_list:
+                data = build_tile(z, x, y, level_ctxs[z], dem_sampler)
                 n_done += 1
-                if data is None:
-                    continue
-                tile_path = out_dir / str(z) / str(x)
-                tile_path.mkdir(parents=True, exist_ok=True)
-                (tile_path / f"{y}.bin").write_bytes(data)
-                info = read_tin1(data)
-                total_verts += info["nVerts"]
-                total_tris += info["nTris"]
-                total_bytes += len(data)
-                worst_verts = max(worst_verts, info["nVerts"])
-                written[z].append(f"{x}_{y}")
-                if n_done % 10 == 0 or n_done == len(tile_list):
-                    print(f"  [{n_done}/{len(tile_list)}] tiles built ({total_bytes/1024/1024:.1f} MB so far)",
-                          flush=True)
+                _record(z, x, y, data)
+        else:
+            print(f"  spawning {args.procs} workers (each loads its own DEM copy; first tiles may lag) ...",
+                  flush=True)
+            with multiprocessing.Pool(processes=args.procs, initializer=_pool_init,
+                                       initargs=(level_ctxs, str(ROOT / "rogaland_10m.tif"))) as pool:
+                for (z, x, y, data) in pool.imap_unordered(_pool_build_tile, tile_list, chunksize=1):
+                    n_done += 1
+                    _record(z, x, y, data)
+    finally:
+        _ACTIVE_PROGRESS = None
+    tile_prog.done(f"{total_bytes / 1024 / 1024:.1f} MB, worst tile {worst_verts:,} verts")
 
     print("writing footprints.bin ...", flush=True)
     fpr_bytes = build_footprints(gctx)
