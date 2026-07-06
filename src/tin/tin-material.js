@@ -180,14 +180,26 @@ float _fbm(vec3 p){
   return s;
 }
 
-// Per-surface blend weights (rock, forest, grass/scrub), ~summing to 1, from
-// elevation + slope. Rogaland logic: steep or high -> bare rock; low & gentle
-// -> forest (below the ~450 m tree line); the neither-band -> grassland/scrub.
-vec3 surfaceWeights(float zReal, float slope){
-  float rock = smoothstep(0.22, 0.55, slope);
-  rock = max(rock, smoothstep(520.0, 780.0, zReal) * 0.75); // bald summits
+// Per-surface blend weights (rock, forest, heath/grass), ~summing to 1.
+// SW Rogaland reality (Ålgård hills ~94-330 m): thin glacial soil over hard
+// gneiss/migmatite sheds off any irregularity, so bare lichen-blotched rock
+// breaks through as soon as terrain steepens or tops out — the hills are LOW
+// but bald on top, and grass/heath thins to patches (not a uniform blanket)
+// wherever the ground opens up. Rock therefore comes from steepness + a low
+// bald-top term + a mesoscale noise "breakthrough" whose threshold drops as
+// the ground gets steeper/higher (thinner soil -> more rock showing).
+vec3 surfaceWeights(float zReal, float slope, vec3 wp){
+  float rockSlope = smoothstep(0.08, 0.34, slope);   // outcrops appear on gentle slopes already
+  float baldAlt   = smoothstep(140.0, 330.0, zReal); // low bald tops, not alpine
+  float openness  = clamp(rockSlope * 0.8 + baldAlt * 0.7, 0.0, 1.0);
+  float soilPatch = _fbm(wp * 0.028 + 40.0);         // ~35 m rock/soil patchiness
+  float thresh    = mix(0.72, 0.18, openness);       // thinner soil -> lower threshold -> more rock
+  float rockPatch = smoothstep(thresh, thresh + 0.16, soilPatch);
+  float rock = clamp(max(max(rockSlope, rockPatch), baldAlt * 0.85), 0.0, 1.0);
   float veg = 1.0 - rock;
-  float forestAlt = 1.0 - smoothstep(300.0, 470.0, zReal); // tree line fade
+  // Forest only on the lowest, gentlest ground (plantation/birch in the valleys);
+  // open heath/grass above and on anything with a bit of slope.
+  float forestAlt = (1.0 - smoothstep(120.0, 300.0, zReal)) * (1.0 - smoothstep(0.18, 0.45, slope));
   float forest = veg * forestAlt;
   float grass = veg * (1.0 - forestAlt);
   return vec3(rock, forest, grass);
@@ -237,25 +249,38 @@ vec3 rampSmooth(float zReal){
 // (rock lichen/damp, forest light/dark patches, scrub dry/green patches),
 // blended by weights over a little of the elevation ramp for coherence.
 vec3 realisticAlbedo(float zReal, vec3 wgt, vec3 wp){
-  vec3 rockLo = vec3(0.34, 0.35, 0.36);
-  vec3 rockHi = vec3(0.54, 0.56, 0.58);
-  vec3 rock = mix(rockLo, rockHi, smoothstep(150.0, 650.0, zReal));
-  float rmott = _fbm(wp * 0.5 + 3.0);
-  rock = mix(rock, rock * vec3(1.08, 1.02, 0.85), smoothstep(0.55, 0.85, rmott)); // ochre lichen
-  rock = mix(rock, rock * vec3(0.80, 0.86, 0.85), smoothstep(0.45, 0.15, rmott)); // damp shadow
+  // Gneiss / migmatite: warm-tinged mid grey, banded (migmatite), blotched with
+  // ochre crustose lichen and darker grey-green/black damp streaks — not flat grey.
+  vec3 rockLo = vec3(0.30, 0.30, 0.31); // damp / shadowed
+  vec3 rockHi = vec3(0.60, 0.60, 0.585); // sun-bleached, a touch warm
+  float rband = _fbm(wp * 0.09 + 7.0);   // mesoscale banding / tonal variation
+  vec3 rock = mix(rockLo, rockHi, smoothstep(0.28, 0.75, rband));
+  float lich = _fbm(wp * 0.55 + 3.0);    // finer lichen crust
+  rock = mix(rock, vec3(0.52, 0.49, 0.34), smoothstep(0.60, 0.9, lich) * 0.55); // ochre lichen
+  rock = mix(rock, vec3(0.34, 0.40, 0.36), smoothstep(0.42, 0.12, lich) * 0.5);  // damp grey-green/black
+  rock += (rband - 0.5) * 0.05;
 
-  vec3 forDark = vec3(0.055, 0.185, 0.085);
-  vec3 forLite = vec3(0.135, 0.305, 0.135);
+  // Heath / grass: muted olive with dry-straw (Molinia) and Calluna heather
+  // rust-purple patches — the open moorland look, deliberately un-emerald.
+  vec3 heathGreen = vec3(0.20, 0.24, 0.12);
+  vec3 heathDry   = vec3(0.32, 0.29, 0.16);
+  vec3 heather    = vec3(0.235, 0.155, 0.165);
+  float gmott = _fbm(wp * 0.13 + 30.0);
+  vec3 grass = mix(heathGreen, heathDry, smoothstep(0.35, 0.7, gmott));
+  float heathF = smoothstep(0.55, 0.85, _fbm(wp * 0.05 + 90.0));
+  grass = mix(grass, heather, heathF * 0.6);
+
+  // Forest floor (ground colour under/between the instanced trees): muted deep
+  // green, mottled — no longer bright emerald.
+  vec3 forDark = vec3(0.075, 0.155, 0.085);
+  vec3 forLite = vec3(0.135, 0.235, 0.115);
   float fmott = _fbm(wp * 0.06 + 5.0);
   vec3 forest = mix(forDark, forLite, smoothstep(0.35, 0.66, fmott));
 
-  vec3 grassGreen = vec3(0.20, 0.27, 0.12);
-  vec3 grassDry   = vec3(0.31, 0.30, 0.17);
-  float gmott = _fbm(wp * 0.2 + 30.0);
-  vec3 grass = mix(grassGreen, grassDry, smoothstep(0.35, 0.65, gmott));
-
   vec3 col = wgt.x * rock + wgt.y * forest + wgt.z * grass;
-  return mix(col, rampSmooth(zReal), 0.15);
+  // Only a whisper of the elevation ramp now (was 0.15) — surface class, not
+  // altitude, should drive colour, so the hills stop reading as uniform bands.
+  return mix(col, rampSmooth(zReal), 0.05);
 }
 
 ${roadMaskUniformsGLSL}
@@ -417,7 +442,7 @@ void main() {
       else if (uStyle > 1.5) bumpMul = 1.1;  // Lush
       else if (uStyle > 0.5) bumpMul = 1.4;  // Rugged
 
-      vec3 wgt = surfaceWeights(zReal, slope);
+      vec3 wgt = surfaceWeights(zReal, slope, vWorld);
       // Arid dries + browns the vegetation; Lush deepens/greens the forest.
       if (uStyle > 2.5 && uStyle < 3.5) { wgt.z += wgt.y * 0.5; wgt.y *= 0.5; }
       vec3 albedo = realisticAlbedo(zReal, wgt, vWorld);
