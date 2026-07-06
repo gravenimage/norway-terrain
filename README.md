@@ -187,6 +187,17 @@ triangle edges to match real features, which buys three things:
 from the mode selector) ports the old raster viewer's terrain palette
 (elevation ramp, slope-based rock/snow, lambert + fog) onto the TIN, using
 fragment-derivative normals so it responds live to the exaggeration slider.
+
+**Realistic mode** (also in the mode selector) reduces the artificial look
+with texture-free procedural detail: world-space value-noise FBM drives
+per-surface bump-mapping and colour mottling for rock (craggy), forest
+(canopy blobs), and grassland/scrub (fine), chosen per pixel from elevation
+and slope, over a smoothed (band-free) palette and hemispheric sky/ground
+lighting. The micro-detail distance-fades to avoid aliasing sparkle at range.
+A **surface style** dropdown (Natural / Rugged / Lush / Arid / Matte) and a
+**bump strength** slider let you explore looks at runtime; all other modes
+are untouched.
+
 Roads are painted with Norwegian-standard markings (yellow centre line,
 white edge lines, gravel shoulders) driven by the same road grid the old
 viewer builds from `osm.bin`. **Buildings** and **trees** render as

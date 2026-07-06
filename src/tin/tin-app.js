@@ -452,6 +452,9 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   let treeRangeMetres = DEFAULT_TREE_RANGE_KM * 1000;
 
   const modeEl = document.getElementById('mode');
+  const styleEl = document.getElementById('style');
+  const bumpEl = document.getElementById('bump');
+  const bumpVEl = document.getElementById('bumpv');
   const exagEl = document.getElementById('exag');
   const exagVEl = document.getElementById('exagv');
   const sseEl = document.getElementById('sse');
@@ -469,6 +472,14 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
 
   modeEl.addEventListener('change', () => {
     material.uniforms.uMode.value = Number(modeEl.value);
+  });
+  styleEl.addEventListener('change', () => {
+    material.uniforms.uStyle.value = Number(styleEl.value);
+  });
+  bumpEl.addEventListener('input', () => {
+    const b = Number(bumpEl.value);
+    bumpVEl.textContent = b.toFixed(2);
+    material.uniforms.uBumpStrength.value = b;
   });
   exagEl.addEventListener('input', () => {
     exag = Number(exagEl.value);

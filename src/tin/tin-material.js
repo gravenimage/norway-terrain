@@ -84,13 +84,15 @@ export const tinFragmentShader = String.raw`
 precision highp float;
 #include <common>
 #include <logdepthbuf_pars_fragment>
-uniform float uMode; // 0 wire-only, 1 fill, 2 fill+wire, 3 shaded
+uniform float uMode; // 0 wire-only, 1 fill, 2 fill+wire, 3 shaded, 4 realistic
 uniform vec3 uPalette[12];
 uniform vec3 uFogColor;
 uniform float uFogNear;
 uniform float uFogFar;
 uniform vec3 uSun;
 uniform float uExag;
+uniform float uBumpStrength; // realistic mode: global procedural-bump intensity (0 = off)
+uniform float uStyle;        // realistic mode preset: 0 Natural,1 Rugged,2 Lush,3 Arid,4 Matte
 varying vec3 vBary;
 varying float vMat;
 varying vec3 vWorld;
@@ -138,6 +140,122 @@ vec3 terrainRamp(float zReal, float slope, vec3 N){
   // wherever a near-flat triangle sits at/near sea level, per 06-shaded-viewer.md.
   if (zReal < 0.5 && N.z > 0.995) base = vec3(0.10, 0.18, 0.28);
   return base;
+}
+
+// =====================================================================
+// Realistic mode (uMode 4): procedural value-noise FBM drives per-surface
+// bump-mapping (rock / forest / grass-scrub) + colour mottling, over a
+// smoothed elevation ramp and hemispheric lighting. All texture-free
+// (no UVs/tangents on the TIN) — noise is evaluated at world position.
+// Additive: modes 0-3 above are untouched.
+// =====================================================================
+float _hash3(vec3 p){
+  p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3));
+  p *= 17.0;
+  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+// Trilinearly-interpolated value noise, smootherstep-faded.
+float _vnoise(vec3 p){
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  float n000 = _hash3(i + vec3(0.0, 0.0, 0.0));
+  float n100 = _hash3(i + vec3(1.0, 0.0, 0.0));
+  float n010 = _hash3(i + vec3(0.0, 1.0, 0.0));
+  float n110 = _hash3(i + vec3(1.0, 1.0, 0.0));
+  float n001 = _hash3(i + vec3(0.0, 0.0, 1.0));
+  float n101 = _hash3(i + vec3(1.0, 0.0, 1.0));
+  float n011 = _hash3(i + vec3(0.0, 1.0, 1.0));
+  float n111 = _hash3(i + vec3(1.0, 1.0, 1.0));
+  float nx00 = mix(n000, n100, f.x);
+  float nx10 = mix(n010, n110, f.x);
+  float nx01 = mix(n001, n101, f.x);
+  float nx11 = mix(n011, n111, f.x);
+  return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
+}
+// 4-octave fractal Brownian motion, returns ~0..1.
+float _fbm(vec3 p){
+  float a = 0.5, s = 0.0;
+  for (int o = 0; o < 4; o++){ s += a * _vnoise(p); p *= 2.02; a *= 0.5; }
+  return s;
+}
+
+// Per-surface blend weights (rock, forest, grass/scrub), ~summing to 1, from
+// elevation + slope. Rogaland logic: steep or high -> bare rock; low & gentle
+// -> forest (below the ~450 m tree line); the neither-band -> grassland/scrub.
+vec3 surfaceWeights(float zReal, float slope){
+  float rock = smoothstep(0.22, 0.55, slope);
+  rock = max(rock, smoothstep(520.0, 780.0, zReal) * 0.75); // bald summits
+  float veg = 1.0 - rock;
+  float forestAlt = 1.0 - smoothstep(300.0, 470.0, zReal); // tree line fade
+  float forest = veg * forestAlt;
+  float grass = veg * (1.0 - forestAlt);
+  return vec3(rock, forest, grass);
+}
+
+// Composite micro-relief height (0..1) at world position wp, frequencies chosen
+// per surface: rock = craggy few-metre detail, forest = ~10 m canopy blobs,
+// grass = fine tussock. Blended by surface weights so a fragment reads as the
+// texture of whatever it mostly is.
+float surfHeight(vec3 wp, vec3 wgt){
+  float hRock  = _fbm(wp * 0.14);
+  float hFor   = _fbm(wp * 0.075 + 13.0);
+  float hGrass = _fbm(wp * 0.28 + 71.0);
+  return wgt.x * hRock + wgt.y * hFor + wgt.z * hGrass;
+}
+
+// Bump-map: tilt the geometric normal N by the world-space gradient of
+// surfHeight (finite differences), amplitude scaled per surface (rock strongest,
+// grass subtlest) and by the runtime uBumpStrength * style multiplier.
+vec3 bumpNormal(vec3 N, vec3 wp, vec3 wgt, float amp){
+  if (amp <= 0.0) return N;
+  float e = 0.6; // metres
+  float h  = surfHeight(wp, wgt);
+  float hx = surfHeight(wp + vec3(e, 0.0, 0.0), wgt);
+  float hy = surfHeight(wp + vec3(0.0, e, 0.0), wgt);
+  vec2 g = vec2(hx - h, hy - h) / e;
+  float a = amp * (wgt.x * 2.4 + wgt.y * 1.3 + wgt.z * 0.7);
+  return normalize(N - vec3(g * a, 0.0));
+}
+
+// Smooth elevation ramp: same 5 Rogaland stops as ramp() but linearly
+// interpolated so there are no hard banding stripes.
+vec3 rampSmooth(float zReal){
+  vec3 c0 = vec3(0.07, 0.26, 0.10);
+  vec3 c1 = vec3(0.10, 0.28, 0.11);
+  vec3 c2 = vec3(0.16, 0.28, 0.13);
+  vec3 c3 = vec3(0.18, 0.24, 0.13);
+  vec3 c4 = vec3(0.20, 0.21, 0.15);
+  vec3 col = mix(c0, c1, smoothstep(0.0, 65.0, zReal));
+  col = mix(col, c2, smoothstep(65.0, 150.0, zReal));
+  col = mix(col, c3, smoothstep(150.0, 260.0, zReal));
+  col = mix(col, c4, smoothstep(260.0, 360.0, zReal));
+  return col;
+}
+
+// Realistic albedo: per-surface base colours with procedural mottling
+// (rock lichen/damp, forest light/dark patches, scrub dry/green patches),
+// blended by weights over a little of the elevation ramp for coherence.
+vec3 realisticAlbedo(float zReal, vec3 wgt, vec3 wp){
+  vec3 rockLo = vec3(0.34, 0.35, 0.36);
+  vec3 rockHi = vec3(0.54, 0.56, 0.58);
+  vec3 rock = mix(rockLo, rockHi, smoothstep(150.0, 650.0, zReal));
+  float rmott = _fbm(wp * 0.5 + 3.0);
+  rock = mix(rock, rock * vec3(1.08, 1.02, 0.85), smoothstep(0.55, 0.85, rmott)); // ochre lichen
+  rock = mix(rock, rock * vec3(0.80, 0.86, 0.85), smoothstep(0.45, 0.15, rmott)); // damp shadow
+
+  vec3 forDark = vec3(0.055, 0.185, 0.085);
+  vec3 forLite = vec3(0.135, 0.305, 0.135);
+  float fmott = _fbm(wp * 0.06 + 5.0);
+  vec3 forest = mix(forDark, forLite, smoothstep(0.35, 0.66, fmott));
+
+  vec3 grassGreen = vec3(0.20, 0.27, 0.12);
+  vec3 grassDry   = vec3(0.31, 0.30, 0.17);
+  float gmott = _fbm(wp * 0.2 + 30.0);
+  vec3 grass = mix(grassGreen, grassDry, smoothstep(0.35, 0.65, gmott));
+
+  vec3 col = wgt.x * rock + wgt.y * forest + wgt.z * grass;
+  return mix(col, rampSmooth(zReal), 0.15);
 }
 
 ${roadMaskUniformsGLSL}
@@ -231,7 +349,7 @@ void main() {
     float diff = clamp(dot(normalize(vNormal), normalize(uSun)), 0.0, 1.0);
     vec3 shaded = base * (0.40 + 0.70 * diff);
     col = (uMode < 1.5) ? shaded : mix(shaded, base, edge);
-  } else {
+  } else if (uMode < 3.5) {
     // Shaded mode: per-fragment normal from screen-space derivatives of the
     // exaggerated world position (NOT the baked flat-normal attribute — that
     // ignores the exaggeration slider; see 06-shaded-viewer.md).
@@ -266,6 +384,78 @@ void main() {
       shadedCol = tb * (0.40 + 0.70 * diff);
     }
     col = shadedCol;
+  } else {
+    // Realistic mode (uMode 4): same macro normal as shaded, but land surfaces
+    // get procedural bump + mottling and hemispheric lighting. Water and roads
+    // reuse the shaded-mode treatment so only the natural terrain look changes.
+    vec3 fdx = dFdx(vWorld);
+    vec3 fdy = dFdy(vWorld);
+    vec3 Nmacro = normalize(cross(fdx, fdy));
+    if (Nmacro.z < 0.0) Nmacro = -Nmacro;
+    float zReal = vWorld.z / max(uExag, 0.001);
+    float slope = 1.0 - clamp(Nmacro.z, 0.0, 1.0);
+    vec3 L = normalize(uSun);
+    vec3 V = normalize(cameraPosition - vWorld);
+
+    if (m == 7 || m == 8 || m == 9 || m == 11) {
+      float diff = clamp(dot(Nmacro, L), 0.0, 1.0);
+      vec3 waterCol = (m == 7)  ? vec3(0.1686, 0.3647, 0.5608) :
+                      (m == 8)  ? vec3(0.2000, 0.4078, 0.6039) :
+                      (m == 11) ? vec3(0.10, 0.18, 0.28) :
+                                  vec3(0.2392, 0.4510, 0.6235);
+      vec3 shadedWater = waterCol * (0.40 + 0.70 * diff);
+      float fres = pow(1.0 - abs(dot(V, Nmacro)), 3.0) * 0.35;
+      col = mix(shadedWater, vec3(0.6157, 0.7216, 0.8000), fres);
+    } else if (m >= 1 && m <= 5) {
+      float diff = clamp(dot(Nmacro, L), 0.0, 1.0);
+      col = roadPaint(m - 1, vWorld.xy) * (0.40 + 0.70 * diff);
+    } else {
+      // Style preset -> bump multiplier + palette nudge.
+      float bumpMul = 1.0;
+      if (uStyle > 3.5) bumpMul = 0.0;       // Matte  (smooth realistic, bump off)
+      else if (uStyle > 2.5) bumpMul = 1.0;  // Arid
+      else if (uStyle > 1.5) bumpMul = 1.1;  // Lush
+      else if (uStyle > 0.5) bumpMul = 1.4;  // Rugged
+
+      vec3 wgt = surfaceWeights(zReal, slope);
+      // Arid dries + browns the vegetation; Lush deepens/greens the forest.
+      if (uStyle > 2.5 && uStyle < 3.5) { wgt.z += wgt.y * 0.5; wgt.y *= 0.5; }
+      vec3 albedo = realisticAlbedo(zReal, wgt, vWorld);
+      if (uStyle > 1.5 && uStyle < 2.5) albedo *= vec3(0.9, 1.05, 0.9);
+      if (uStyle > 2.5 && uStyle < 3.5) albedo = mix(albedo, albedo * vec3(1.15, 1.05, 0.8), 0.5);
+
+      // Distance-fade the procedural micro-detail (bump, AO, specular): its
+      // spatial frequency aliases into black/white sparkle once one noise cycle
+      // is smaller than a screen pixel, i.e. at distance. Full detail up close
+      // (where you'd actually look at it), smoothly gone by a few km — the far
+      // field then matches the clean "Matte" look. This is the no-mipmap
+      // analogue of texture LOD.
+      float camDist = length(vWorld - cameraPosition);
+      float detail = 1.0 - smoothstep(350.0, 3000.0, camDist);
+
+      vec3 N = bumpNormal(Nmacro, vWorld, wgt, uBumpStrength * bumpMul * detail);
+
+      // Snow on top, gentle slopes (kept from the shaded palette).
+      float snowF = smoothstep(380.0, 470.0, zReal) * (1.0 - smoothstep(0.28, 0.55, slope));
+      albedo = mix(albedo, vec3(0.94, 0.96, 0.99), snowF);
+      // WATER_BANK (10) reads as wet gravel like shaded mode.
+      if (m == 10) albedo = mix(albedo, vec3(0.3608, 0.3529, 0.3137), 0.5);
+
+      // Ambient occlusion from bump cavities (low micro-height = shadowed pit),
+      // faded out with distance alongside the bump so it doesn't speckle far terrain.
+      float aoRaw = mix(0.72, 1.0, smoothstep(0.25, 0.7, surfHeight(vWorld, wgt)));
+      float ao = mix(1.0, aoRaw, detail);
+      // Hemispheric ambient: cool sky above, warm ground bounce below.
+      vec3 amb = mix(vec3(0.30, 0.28, 0.24), vec3(0.55, 0.62, 0.72), N.z * 0.5 + 0.5);
+      float diff = clamp(dot(N, L), 0.0, 1.0);
+      vec3 sunCol = vec3(1.0, 0.96, 0.88);
+      col = albedo * (amb * 0.55 * ao + sunCol * diff * 0.95);
+      // Very faint near-field sheen on wet rock / snow only (kept low + distance-
+      // faded: specular on a bumped normal is the worst sparkle source).
+      vec3 H = normalize(L + V);
+      float spec = pow(clamp(dot(N, H), 0.0, 1.0), 24.0) * (wgt.x * 0.04 + snowF * 0.12) * detail;
+      col += spec * sunCol;
+    }
   }
 
   float fogF = smoothstep(uFogNear, uFogFar, length(vWorld - cameraPosition));
@@ -282,6 +472,8 @@ void main() {
 export function createTinMaterial({
   uExag = 1.4,
   uMode = 3, // shaded is the default mode (06-shaded-viewer.md F1)
+  bumpStrength = 1.0,
+  style = 0,
   fogColor = 0x0a0e16,
   fogNear = 4000,
   fogFar = 60000,
@@ -293,6 +485,8 @@ export function createTinMaterial({
     uniforms: {
       uExag: { value: uExag },
       uMode: { value: uMode },
+      uBumpStrength: { value: bumpStrength },
+      uStyle: { value: style },
       uPalette: { value: uPalette },
       uFogColor: { value: new THREE.Color(fogColor) },
       uFogNear: { value: fogNear },
