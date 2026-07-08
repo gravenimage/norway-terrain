@@ -179,6 +179,43 @@ float _fbm(vec3 p){
   for (int o = 0; o < 4; o++){ s += a * _vnoise(p); p *= 2.02; a *= 0.5; }
   return s;
 }
+// 2-D cell hash, 0..1 — used to give each farm field its own crop tint.
+float _hash2(vec2 p){
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+// Jæren-style field patchwork. The flat coastal plain south of Stavanger is a
+// mosaic of ~200 m irregular fields — dairy pasture (fresh to deep green),
+// golden hay, dark chocolate ploughed soil, the odd rapeseed yellow — divided
+// by meandering boundaries. Partition world XY into domain-warped cells and
+// give each a distinct flat crop colour; this is the LONG-SCALE variation the
+// fine per-fragment noise couldn't provide, so flat farmland stops reading as
+// one uniform green at altitude.
+vec3 fieldColor(vec2 xy){
+  float FIELD = 195.0;                              // ~200 m fields
+  vec2 warp = vec2(_fbm(vec3(xy * 0.006, 0.0) + 11.0),
+                   _fbm(vec3(xy * 0.006, 5.0) + 22.0)) - 0.5;
+  vec2 cell = floor((xy + warp * 140.0) / FIELD);   // irregular field boundaries
+  float r  = _hash2(cell);
+  float r2 = _hash2(cell + 7.3);
+  vec3 pastureLite = vec3(0.34, 0.50, 0.16);
+  vec3 pastureMid  = vec3(0.21, 0.37, 0.13);
+  vec3 pastureDeep = vec3(0.135, 0.27, 0.11);
+  vec3 hay         = vec3(0.55, 0.49, 0.27);
+  vec3 ploughed    = vec3(0.17, 0.125, 0.10);
+  vec3 rapeseed    = vec3(0.66, 0.60, 0.17);
+  vec3 c;
+  if      (r < 0.40) c = mix(pastureLite, pastureMid, r2);
+  else if (r < 0.62) c = mix(pastureMid, pastureDeep, r2);
+  else if (r < 0.80) c = mix(pastureLite, pastureMid, r2) * 1.04; // more fresh pasture
+  else if (r < 0.90) c = mix(hay, hay * vec3(0.9, 0.85, 0.7), r2);
+  else if (r < 0.975) c = ploughed;
+  else                c = rapeseed;
+  c *= 0.93 + 0.13 * _fbm(vec3(xy * 0.08, 3.0));    // faint within-field mottle
+  return c;
+}
 
 // Per-surface blend weights (rock, forest, heath/grass), ~summing to 1.
 // SW Rogaland reality (Ålgård hills ~94-330 m): thin glacial soil over hard
@@ -200,12 +237,13 @@ vec3 surfaceWeights(float zReal, float slope, vec3 wp){
   float rockPatch = smoothstep(thresh, thresh + 0.16, soilPatch);
   float rock = clamp(max(max(rockSlope, rockPatch), baldAlt * 0.85), 0.0, 1.0);
   float veg = 1.0 - rock;
-  // Forest only on the lowest, gentlest ground (plantation/birch in the valleys);
-  // open heath/grass above and on anything with a bit of slope.
-  float forestAlt = (1.0 - smoothstep(120.0, 300.0, zReal)) * (1.0 - smoothstep(0.18, 0.45, slope));
-  float forest = veg * forestAlt;
-  float grass = veg * (1.0 - forestAlt);
-  return vec3(rock, forest, grass);
+  // .y = FARMLAND (cultivated fields): the flat, low ground — Jæren and the
+  // valley floors. Cultivation needs flatness above all, so gate hard on low
+  // slope, plus a low-elevation fade. Everything else vegetated is open heath.
+  float farmF = (1.0 - smoothstep(90.0, 240.0, zReal)) * (1.0 - smoothstep(0.11, 0.30, slope));
+  float farm = veg * farmF;
+  float heath = veg * (1.0 - farmF);
+  return vec3(rock, farm, heath);
 }
 
 // Composite micro-relief height (0..1) at world position wp, frequencies chosen
@@ -286,15 +324,20 @@ vec3 realisticAlbedo(float zReal, float slope, vec3 wgt, vec3 wp, float sunExp, 
   // climate: sun-baked crests dry to ochre; boggy hollows go dark olive-green
   veg = mix(veg, veg * vec3(1.1, 1.02, 0.82), clamp(sunExp, 0.0, 1.0) * 0.35);
   veg = mix(veg, mix(hOlive, vec3(0.16, 0.20, 0.12), 0.4), wet * 0.7);
+  // LONG-SCALE regional drift (~1 km): whole hillsides lean drier-browner or
+  // greener, and some districts turn heathery — so medium-rugged country stops
+  // reading as one uniform tone across kilometres.
+  float macro  = _fbm(wp * 0.0011 + 200.0);
+  float macro2 = _fbm(wp * 0.0017 + 410.0);
+  veg = mix(veg * vec3(0.92, 1.0, 1.06), veg * vec3(1.12, 1.0, 0.8),
+            smoothstep(0.35, 0.72, macro));
+  veg = mix(veg, hHeath, smoothstep(0.72, 0.95, macro2) * 0.3); // heathery districts
 
-  // --- valley floor: brighter managed farm/meadow green, only lowest flat ground ---
-  vec3 farmGreen = vec3(0.205, 0.30, 0.115);
-  vec3 forDark   = vec3(0.105, 0.165, 0.085);
-  float fmott = _fbm(wp * 0.06 + 5.0);
-  vec3 forest = mix(forDark, farmGreen, smoothstep(0.32, 0.7, fmott));
-  forest = mix(forest, forest * vec3(0.88, 0.95, 0.9), wet * 0.5); // damp meadow
+  // --- farmland: Jæren-style field mosaic (long-scale, per-field) ---
+  vec3 farm = fieldColor(wp.xy);
+  farm = mix(farm, farm * vec3(0.86, 0.95, 0.9), wet * 0.4); // damp/darker low fields
 
-  return wgt.x * rock + wgt.y * forest + wgt.z * veg;
+  return wgt.x * rock + wgt.y * farm + wgt.z * veg;
 }
 
 ${roadMaskUniformsGLSL}
