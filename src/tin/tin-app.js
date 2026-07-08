@@ -396,18 +396,30 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   // load time, trees drop seeds the same way at per-cell build time. Both
   // loaders await tinFootprints.ready themselves, so construction order here
   // only matters for readability, not correctness.
-  const tinFootprints = createTinFootprints({ fetchImpl: loading.trackedFetch('footprints') });
-  tinFootprints.ready
-    .then(() => loading.setItem('footprints', { status: 'done' }))
-    .catch((e) => loading.setItem('footprints', { status: 'error' }));
+  // The systems are constructed eagerly (the render loop culls them every
+  // frame), but their heavy fetch+parse is DEFERRED to browser idle time so the
+  // terrain comes up and stays interactive first. On modest hardware the trio —
+  // footprints.bin (~88 MB), forest.bin (~99 MB parsed into ~4.1M seeds), and
+  // buildings.bin (~13 MB) — otherwise runs big synchronous parses that compete
+  // with the initial tile load and stall startup. Deferring doesn't reduce the
+  // total work, but it lets the map be usable seconds sooner; trees/buildings
+  // then stream in shortly after.
   const tinBuildings = createTinBuildings({ THREE, scene, elevationMax: ELEV_MAX, fetchImpl: loading.trackedFetch('buildings') });
   const tinTrees = createTinTrees({ THREE, scene, roadUniforms: tinRoadGrid.uniforms, elevationMax: ELEV_MAX, fetchImpl: loading.trackedFetch('forest') });
-  tinBuildings.load(tinFootprints)
-    .then(() => loading.setItem('buildings', { status: 'done' }))
-    .catch((e) => { loading.setItem('buildings', { status: 'error' }); console.warn('[tin] buildings failed to load', e); });
-  tinTrees.load(tinFootprints)
-    .then(() => loading.setItem('forest', { status: 'done' }))
-    .catch((e) => { loading.setItem('forest', { status: 'error' }); console.warn('[tin] trees failed to load', e); });
+  function startHeavyAssets() {
+    const tinFootprints = createTinFootprints({ fetchImpl: loading.trackedFetch('footprints') });
+    tinFootprints.ready
+      .then(() => loading.setItem('footprints', { status: 'done' }))
+      .catch(() => loading.setItem('footprints', { status: 'error' }));
+    tinBuildings.load(tinFootprints)
+      .then(() => loading.setItem('buildings', { status: 'done' }))
+      .catch((e) => { loading.setItem('buildings', { status: 'error' }); console.warn('[tin] buildings failed to load', e); });
+    tinTrees.load(tinFootprints)
+      .then(() => loading.setItem('forest', { status: 'done' }))
+      .catch((e) => { loading.setItem('forest', { status: 'error' }); console.warn('[tin] trees failed to load', e); });
+  }
+  const _deferHeavy = window.requestIdleCallback || ((cb) => setTimeout(cb, 700));
+  _deferHeavy(startHeavyAssets, { timeout: 3000 });
 
   const tinSource = createTinSource({ material });
   const meta = await tinSource.metaReady;
