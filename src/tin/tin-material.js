@@ -190,7 +190,10 @@ float _fbm(vec3 p){
 // the ground gets steeper/higher (thinner soil -> more rock showing).
 vec3 surfaceWeights(float zReal, float slope, vec3 wp){
   float rockSlope = smoothstep(0.08, 0.34, slope);   // outcrops appear on gentle slopes already
-  float baldAlt   = smoothstep(140.0, 330.0, zReal); // low bald tops, not alpine
+  // Bald rock emerges gradually from mid elevation and only dominates high up
+  // (inland tree line ~500-600 m). Low coastal hills stay heath-dominant, with
+  // rock breaking through from slope + patch terms, not blanket elevation.
+  float baldAlt   = smoothstep(300.0, 560.0, zReal);
   float openness  = clamp(rockSlope * 0.8 + baldAlt * 0.7, 0.0, 1.0);
   float soilPatch = _fbm(wp * 0.028 + 40.0);         // ~35 m rock/soil patchiness
   float thresh    = mix(0.72, 0.18, openness);       // thinner soil -> lower threshold -> more rock
@@ -245,42 +248,53 @@ vec3 rampSmooth(float zReal){
   return col;
 }
 
-// Realistic albedo: per-surface base colours with procedural mottling
-// (rock lichen/damp, forest light/dark patches, scrub dry/green patches),
-// blended by weights over a little of the elevation ramp for coherence.
-vec3 realisticAlbedo(float zReal, vec3 wgt, vec3 wp){
-  // Gneiss / migmatite: warm-tinged mid grey, banded (migmatite), blotched with
-  // ochre crustose lichen and darker grey-green/black damp streaks — not flat grey.
-  vec3 rockLo = vec3(0.30, 0.30, 0.31); // damp / shadowed
-  vec3 rockHi = vec3(0.60, 0.60, 0.585); // sun-bleached, a touch warm
-  float rband = _fbm(wp * 0.09 + 7.0);   // mesoscale banding / tonal variation
-  vec3 rock = mix(rockLo, rockHi, smoothstep(0.28, 0.75, rband));
-  float lich = _fbm(wp * 0.55 + 3.0);    // finer lichen crust
-  rock = mix(rock, vec3(0.52, 0.49, 0.34), smoothstep(0.60, 0.9, lich) * 0.55); // ochre lichen
-  rock = mix(rock, vec3(0.34, 0.40, 0.36), smoothstep(0.42, 0.12, lich) * 0.5);  // damp grey-green/black
-  rock += (rband - 0.5) * 0.05;
+// Realistic albedo — palette calibrated from photographs of Edlandsfjellet /
+// the Ålgård hills (autumn). The open heath there is NOT emerald: it is a warm
+// tapestry of rust-brown Calluna, ochre Molinia grass, olive crowberry and
+// occasional crimson bilberry, threaded with pale glacially-rounded gneiss.
+// sunExp (-1..1, +ve = faces the sun) dries the vegetation to ochre/rust and
+// warms the rock; wet (0..1, boggy hollows) greens and darkens it.
+vec3 realisticAlbedo(float zReal, float slope, vec3 wgt, vec3 wp, float sunExp, float wet){
+  // --- rock: pale bleached gneiss knobs, lichen-blotched, prominent ---
+  vec3 rockDamp = vec3(0.26, 0.28, 0.29); // damp / shadowed, cool
+  vec3 rockPale = vec3(0.58, 0.585, 0.56); // sun-bleached knob
+  float rband = _fbm(wp * 0.09 + 7.0);    // mesoscale banding / migmatite streaks
+  vec3 rock = mix(rockDamp, rockPale, smoothstep(0.22, 0.8, rband));
+  float lich = _fbm(wp * 0.55 + 3.0);     // fine crustose lichen
+  rock = mix(rock, vec3(0.55, 0.50, 0.32), smoothstep(0.56, 0.9, lich) * 0.55); // ochre map lichen
+  rock = mix(rock, vec3(0.29, 0.36, 0.32), smoothstep(0.44, 0.1, lich) * 0.5);  // grey-green damp
+  rock += (rband - 0.5) * 0.06; // extra tonal spread so it never reads as a flat sheet
+  rock = mix(rock, rock * vec3(1.05, 1.0, 0.92), clamp(sunExp, 0.0, 1.0) * 0.28); // sunlit warmth
+  // Only the genuinely high fell-tops get a touch paler (crustose lichen), and
+  // gently — no near-white boost that would masquerade as snow.
+  rock = mix(rock, rock * vec3(1.06, 1.07, 1.06), smoothstep(430.0, 640.0, zReal) * 0.3);
 
-  // Heath / grass: muted olive with dry-straw (Molinia) and Calluna heather
-  // rust-purple patches — the open moorland look, deliberately un-emerald.
-  vec3 heathGreen = vec3(0.20, 0.24, 0.12);
-  vec3 heathDry   = vec3(0.32, 0.29, 0.16);
-  vec3 heather    = vec3(0.235, 0.155, 0.165);
-  float gmott = _fbm(wp * 0.13 + 30.0);
-  vec3 grass = mix(heathGreen, heathDry, smoothstep(0.35, 0.7, gmott));
-  float heathF = smoothstep(0.55, 0.85, _fbm(wp * 0.05 + 90.0));
-  grass = mix(grass, heather, heathF * 0.6);
+  // --- heath: warm autumnal moorland, richly varied by noise + climate ---
+  vec3 hRust  = vec3(0.42, 0.255, 0.13);  // Calluna autumn rust-brown  (dominant)
+  vec3 hOchre = vec3(0.545, 0.44, 0.235); // Molinia dry ochre-tan       (dominant)
+  vec3 hOlive = vec3(0.225, 0.255, 0.125);// crowberry damp olive-green
+  vec3 hCrim  = vec3(0.44, 0.16, 0.135);  // bilberry crimson            (occasional)
+  vec3 hHeath = vec3(0.34, 0.20, 0.27);   // Calluna purple bloom        (occasional)
+  float g1 = _fbm(wp * 0.14 + 30.0);      // rust <-> ochre grain
+  float g2 = _fbm(wp * 0.055 + 90.0);     // larger olive / damp patches
+  vec3 veg = mix(hRust, hOchre, smoothstep(0.35, 0.72, g1));
+  // olive takes hold in the damper / shaded / lower ground
+  float oliveF = smoothstep(0.45, 0.8, g2) * (0.45 + 0.55 * (1.0 - clamp(sunExp, 0.0, 1.0)));
+  veg = mix(veg, hOlive, oliveF * 0.7);
+  veg = mix(veg, hCrim,  smoothstep(0.78, 0.93, _fbm(wp * 0.11 + 210.0)) * 0.55); // crimson flecks
+  veg = mix(veg, hHeath, smoothstep(0.74, 0.9,  _fbm(wp * 0.08 + 320.0)) * 0.5);  // heather flecks
+  // climate: sun-baked crests dry to ochre; boggy hollows go dark olive-green
+  veg = mix(veg, veg * vec3(1.1, 1.02, 0.82), clamp(sunExp, 0.0, 1.0) * 0.35);
+  veg = mix(veg, mix(hOlive, vec3(0.16, 0.20, 0.12), 0.4), wet * 0.7);
 
-  // Forest floor (ground colour under/between the instanced trees): muted deep
-  // green, mottled — no longer bright emerald.
-  vec3 forDark = vec3(0.075, 0.155, 0.085);
-  vec3 forLite = vec3(0.135, 0.235, 0.115);
+  // --- valley floor: brighter managed farm/meadow green, only lowest flat ground ---
+  vec3 farmGreen = vec3(0.205, 0.30, 0.115);
+  vec3 forDark   = vec3(0.105, 0.165, 0.085);
   float fmott = _fbm(wp * 0.06 + 5.0);
-  vec3 forest = mix(forDark, forLite, smoothstep(0.35, 0.66, fmott));
+  vec3 forest = mix(forDark, farmGreen, smoothstep(0.32, 0.7, fmott));
+  forest = mix(forest, forest * vec3(0.88, 0.95, 0.9), wet * 0.5); // damp meadow
 
-  vec3 col = wgt.x * rock + wgt.y * forest + wgt.z * grass;
-  // Only a whisper of the elevation ramp now (was 0.15) — surface class, not
-  // altitude, should drive colour, so the hills stop reading as uniform bands.
-  return mix(col, rampSmooth(zReal), 0.05);
+  return wgt.x * rock + wgt.y * forest + wgt.z * veg;
 }
 
 ${roadMaskUniformsGLSL}
@@ -445,7 +459,14 @@ void main() {
       vec3 wgt = surfaceWeights(zReal, slope, vWorld);
       // Arid dries + browns the vegetation; Lush deepens/greens the forest.
       if (uStyle > 2.5 && uStyle < 3.5) { wgt.z += wgt.y * 0.5; wgt.y *= 0.5; }
-      vec3 albedo = realisticAlbedo(zReal, wgt, vWorld);
+      // Sun exposure (aspect): does this slope face the sun's horizontal
+      // direction? Dries + warms vegetation where it does. Wetness: flat,
+      // low, noise-selected hollows collect water -> boggy dark-green.
+      float sunExp = dot(normalize(Nmacro.xy + vec2(1e-4, 0.0)), normalize(uSun.xy));
+      float wet = smoothstep(0.13, 0.0, slope)
+                  * smoothstep(0.45, 0.78, _fbm(vWorld * 0.02 + 55.0))
+                  * (1.0 - smoothstep(220.0, 400.0, zReal));
+      vec3 albedo = realisticAlbedo(zReal, slope, wgt, vWorld, sunExp, wet);
       if (uStyle > 1.5 && uStyle < 2.5) albedo *= vec3(0.9, 1.05, 0.9);
       if (uStyle > 2.5 && uStyle < 3.5) albedo = mix(albedo, albedo * vec3(1.15, 1.05, 0.8), 0.5);
 
@@ -470,11 +491,15 @@ void main() {
       // faded out with distance alongside the bump so it doesn't speckle far terrain.
       float aoRaw = mix(0.72, 1.0, smoothstep(0.25, 0.7, surfHeight(vWorld, wgt)));
       float ao = mix(1.0, aoRaw, detail);
-      // Hemispheric ambient: cool sky above, warm ground bounce below.
-      vec3 amb = mix(vec3(0.30, 0.28, 0.24), vec3(0.55, 0.62, 0.72), N.z * 0.5 + 0.5);
+      // Hemispheric ambient: cool blue sky above, warm ground bounce below —
+      // the low-sun Nordic autumn key is warm golden, the fill cool, which
+      // gives sunlit crests a warm glow and shaded hollows a cool cast.
+      vec3 amb = mix(vec3(0.32, 0.29, 0.24), vec3(0.50, 0.58, 0.72), N.z * 0.5 + 0.5);
       float diff = clamp(dot(N, L), 0.0, 1.0);
-      vec3 sunCol = vec3(1.0, 0.96, 0.88);
-      col = albedo * (amb * 0.55 * ao + sunCol * diff * 0.95);
+      vec3 sunCol = vec3(1.12, 0.95, 0.72); // warm low golden sun
+      // Soft wrap so terrain facing just past the terminator isn't pitch black.
+      float wrap = clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
+      col = albedo * (amb * 0.6 * ao + sunCol * diff * 0.9 + amb * wrap * 0.12);
       // Very faint near-field sheen on wet rock / snow only (kept low + distance-
       // faded: specular on a bumped normal is the worst sparkle source).
       vec3 H = normalize(L + V);
