@@ -196,7 +196,19 @@ and slope, over a smoothed (band-free) palette and hemispheric sky/ground
 lighting. The micro-detail distance-fades to avoid aliasing sparkle at range.
 A **surface style** dropdown (Natural / Rugged / Lush / Arid / Matte) and a
 **bump strength** slider let you explore looks at runtime; all other modes
-are untouched.
+are untouched. In realistic mode, dense woods are painted as a **treetop
+canopy directly on the terrain surface** — the forest mass driven by a
+coverage map built from the `forest.bin` seed density — so forests read an
+order of magnitude denser than the instanced 3D trees alone could afford, at
+zero added polygon cost.
+
+**Nocturne** ([`tin-nocturne.html`](tin-nocturne.html)) is a separate,
+experimental night render of the same terrain: the whole water network glows
+with bioluminescence (lakes as pools of light, rivers and streams as thin
+luminous veins, the sea a vast dim glow), over dark moonlit snow-tipped land,
+under a procedural shimmering aurora. It reuses the same tiles and pipeline
+with its own materials and an UnrealBloom pass; open it in a second tab
+alongside `tin.html` to compare. Sliders tune water glow, bloom, and relief.
 
 Roads are painted with Norwegian-standard markings (yellow centre line,
 white edge lines, gravel shoulders) driven by the same road grid the old

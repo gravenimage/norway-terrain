@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rogaland Nocturne</title>
+<style>
+  html,body { margin:0; height:100%; background:#05070d; color:#9fb3d0; font-family:system-ui,sans-serif; overflow:hidden; }
+  canvas { display:block; }
+  #panel {
+    position:fixed; right:12px; top:12px; padding:12px 14px;
+    background:rgba(6,10,20,0.62); border:1px solid rgba(90,150,220,0.18);
+    border-radius:10px; font-size:12px; line-height:1.7; backdrop-filter:blur(4px);
+    box-shadow:0 4px 24px rgba(0,0,0,0.5); max-width:260px;
+  }
+  #panel h1 { font-size:13px; margin:0 0 6px; color:#cfe3ff; letter-spacing:0.06em; font-weight:600; }
+  #panel .sub { color:#5f7699; font-size:11px; margin:-2px 0 10px; }
+  label { display:block; margin-top:6px; color:#9fb3d0; }
+  input[type=range] { width:130px; vertical-align:middle; accent-color:#3fd0c0; }
+  #hud { position:fixed; left:12px; top:12px; font-size:11px; color:#54708f;
+    background:rgba(6,10,20,0.5); padding:6px 9px; border-radius:7px; }
+  #hud b { color:#7fe0d0; }
+  a { color:#7fb0ff; }
+</style>
+</head>
+<body>
+<canvas></canvas>
+<div id="hud">tiles <span id="tcount">0</span> · fps <span id="fps">0</span></div>
+<div id="panel">
+  <h1>◗ ROGALAND NOCTURNE</h1>
+  <div class="sub">the water remembers the light</div>
+  <label>exaggeration <input id="exag" type="range" min="0.5" max="3" step="0.05" value="1.6"> <span id="exagv">1.60</span></label>
+  <label>water glow <input id="glow" type="range" min="0" max="3" step="0.05" value="1"> <span id="glowv">1.00</span></label>
+  <label>bloom <input id="bloom" type="range" min="0" max="3" step="0.05" value="1.15"> <span id="bloomv">1.15</span></label>
+  <label>detail (SSE px) <input id="sse" type="range" min="1" max="16" step="0.5" value="3"> <span id="ssev">3</span></label>
+  <div class="sub" style="margin-top:10px">daytime viewer: <a href="tin.html">tin.html</a></div>
+</div>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { MapControls } from 'three/addons/controls/MapControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { initializeNocturne } from './src/tin/nocturne.js';
+initializeNocturne({ THREE, MapControls, EffectComposer, RenderPass, UnrealBloomPass })
+  .catch((e) => { console.error('[nocturne] init failed', e); document.getElementById('hud').textContent = 'nocturne failed: ' + e.message; });
+</script>
+</body>
+</html>
