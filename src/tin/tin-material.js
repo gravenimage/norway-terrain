@@ -93,6 +93,10 @@ uniform vec3 uSun;
 uniform float uExag;
 uniform float uBumpStrength; // realistic mode: global procedural-bump intensity (0 = off)
 uniform float uStyle;        // realistic mode preset: 0 Natural,1 Rugged,2 Lush,3 Arid,4 Matte
+uniform sampler2D uForestTex; // forest coverage map (R, 0..1) from forest.bin seed density
+uniform vec4 uForestBBox;     // (originX, originY, sizeX, sizeY) centred world metres
+uniform float uForestReady;   // 0 until the coverage map is built + uploaded
+uniform float uForestShow;    // gated by the forest/trees checkbox
 varying vec3 vBary;
 varying float vMat;
 varying vec3 vWorld;
@@ -249,6 +253,23 @@ vec3 forestFloor(vec3 wp){
   c = mix(c, litter,  smoothstep(0.60, 0.86, _fbm(wp * 0.14 + 80.0)) * 0.5);
   c = mix(c, rustUnd, smoothstep(0.72, 0.92, _fbm(wp * 0.10 + 120.0)) * 0.4);
   c = mix(c, mossRock, smoothstep(0.80, 0.95, _fbm(wp * 0.30 + 200.0)) * 0.4);
+  return c;
+}
+
+// Treetop canopy albedo, painted where the forest-coverage map is dense — this
+// is the forest *mass* rendered on the terrain surface itself (zero geometry),
+// so woods read an order of magnitude denser than the instanced 3D trees could
+// afford. clump (the ~9 m crown-blob noise) is shared with the canopy bump so
+// sunlit crowns and shaded gaps line up. Species drift adds warm pine/larch.
+vec3 canopyAlbedo(vec3 wp, float clump){
+  vec3 conDark = vec3(0.045, 0.105, 0.055); // shaded spruce crown / gap
+  vec3 conMid  = vec3(0.095, 0.195, 0.090);
+  vec3 conLite = vec3(0.165, 0.305, 0.135); // sunlit crown
+  vec3 c = mix(conDark, conMid, smoothstep(0.30, 0.60, clump));
+  c = mix(c, conLite, smoothstep(0.60, 0.86, clump) * 0.8);
+  float species = _fbm(wp * 0.03 + 500.0);  // stands of pine/larch vs spruce
+  c = mix(c, c * vec3(1.18, 1.02, 0.62), smoothstep(0.58, 0.9, species) * 0.35); // warm needleleaf
+  c = mix(c, c * vec3(0.82, 0.92, 0.85), smoothstep(0.42, 0.12, species) * 0.3);  // deep damp spruce
   return c;
 }
 
@@ -569,8 +590,37 @@ void main() {
 
       vec3 N = bumpNormal(Nmacro, vWorld, wgt, uBumpStrength * bumpMul * detail);
 
-      // Snow on top, gentle slopes (kept from the shaded palette).
-      float snowF = smoothstep(380.0, 470.0, zReal) * (1.0 - smoothstep(0.28, 0.55, slope));
+      // ---- forest canopy painted from the coverage map (Goals 1+2) ----
+      // Where forest.bin seeds are dense, paint a treetop canopy directly on the
+      // terrain surface: the forest MASS with no extra geometry. The instanced
+      // 3D trees then read as near-field silhouettes rising from this canopy.
+      float canopyF = 0.0;
+      if (uForestReady > 0.5 && uForestShow > 0.5) {
+        vec2 fuv = (vWorld.xy - uForestBBox.xy) / uForestBBox.zw;
+        if (fuv.x > 0.001 && fuv.x < 0.999 && fuv.y > 0.001 && fuv.y < 0.999) {
+          float cov = texture2D(uForestTex, fuv).r;
+          canopyF = smoothstep(0.14, 0.55, cov);
+        }
+      }
+      if (canopyF > 0.001) {
+        float clump = _fbm(vWorld * 0.115 + 400.0);          // ~9 m crown blobs
+        vec3 canopy = canopyAlbedo(vWorld, clump);
+        // Treetop relief: perturb the normal by the crown-blob gradient so the
+        // canopy is bumpy, not a flat green sheet (distance-faded like the rest).
+        float e3 = 1.4;
+        float cx = _fbm((vWorld + vec3(e3, 0.0, 0.0)) * 0.115 + 400.0);
+        float cy = _fbm((vWorld + vec3(0.0, e3, 0.0)) * 0.115 + 400.0);
+        vec2 cg = vec2(cx - clump, cy - clump) / e3;
+        vec3 Ncan = normalize(N - vec3(cg * 9.0 * detail, 0.0));
+        albedo = mix(albedo, canopy, canopyF);
+        N = normalize(mix(N, Ncan, canopyF));
+        // gentle self-shadowing in the canopy gaps for depth
+        albedo *= mix(1.0, 0.7 + 0.5 * smoothstep(0.25, 0.7, clump), canopyF * detail);
+      }
+
+      // Snow on top, gentle slopes (kept from the shaded palette). Bare tops only
+      // — heavy canopy sheds snow, so suppress it under dense forest.
+      float snowF = smoothstep(380.0, 470.0, zReal) * (1.0 - smoothstep(0.28, 0.55, slope)) * (1.0 - canopyF * 0.85);
       albedo = mix(albedo, vec3(0.94, 0.96, 0.99), snowF);
       // WATER_BANK (10) reads as wet gravel like shaded mode.
       if (m == 10) albedo = mix(albedo, vec3(0.3608, 0.3529, 0.3137), 0.5);
@@ -619,6 +669,11 @@ export function createTinMaterial({
 } = {}) {
   const uPalette = MATERIAL_COLORS.map((hex) => new THREE.Vector3(...hexToRgb01(hex)));
 
+  // Default 1x1 zero-coverage forest texture so the sampler is always valid
+  // before the real coverage map (built from forest.bin seeds) is uploaded.
+  const blankForest = new THREE.DataTexture(new Uint8Array([0]), 1, 1, THREE.RedFormat, THREE.UnsignedByteType);
+  blankForest.needsUpdate = true;
+
   return new THREE.ShaderMaterial({
     uniforms: {
       uExag: { value: uExag },
@@ -630,6 +685,14 @@ export function createTinMaterial({
       uFogNear: { value: fogNear },
       uFogFar: { value: fogFar },
       uSun: { value: new THREE.Vector3(...sun) },
+      // Forest canopy: a coverage map (0..1) built from forest.bin seed
+      // density, painted as a treetop canopy in realistic mode — dense-forest
+      // mass at zero polygon cost. uForestBBox = (originX, originY, sizeX,
+      // sizeY) in centred world metres; uForestReady flips to 1 when uploaded.
+      uForestTex: { value: blankForest },
+      uForestBBox: { value: new THREE.Vector4(0, 0, 1, 1) },
+      uForestReady: { value: 0 },
+      uForestShow: { value: 1 },
     },
     vertexShader: tinVertexShader,
     fragmentShader: tinFragmentShader,

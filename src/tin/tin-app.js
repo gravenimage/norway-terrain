@@ -415,7 +415,17 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
       .then(() => loading.setItem('buildings', { status: 'done' }))
       .catch((e) => { loading.setItem('buildings', { status: 'error' }); console.warn('[tin] buildings failed to load', e); });
     tinTrees.load(tinFootprints)
-      .then(() => loading.setItem('forest', { status: 'done' }))
+      .then(() => {
+        // Feed the forest-coverage map to the terrain material so realistic mode
+        // paints a treetop canopy over dense woods (dense-forest mass, zero geometry).
+        const cover = tinTrees.getForestCover?.();
+        if (cover) {
+          material.uniforms.uForestTex.value = cover.texture;
+          material.uniforms.uForestBBox.value.set(cover.bbox[0], cover.bbox[1], cover.bbox[2], cover.bbox[3]);
+          material.uniforms.uForestReady.value = 1;
+        }
+        loading.setItem('forest', { status: 'done' });
+      })
       .catch((e) => { loading.setItem('forest', { status: 'error' }); console.warn('[tin] trees failed to load', e); });
   }
   const _deferHeavy = window.requestIdleCallback || ((cb) => setTimeout(cb, 700));
@@ -513,6 +523,8 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   });
   showTreesEl.addEventListener('change', () => {
     tinTrees.setVisible(showTreesEl.checked);
+    // The painted canopy is part of "forest", so the checkbox gates it too.
+    material.uniforms.uForestShow.value = showTreesEl.checked ? 1 : 0;
   });
   bldRangeEl.addEventListener('input', () => {
     bldRangeMetres = Number(bldRangeEl.value) * 1000;

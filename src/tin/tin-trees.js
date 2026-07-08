@@ -117,6 +117,65 @@ export function createTinTrees({
   let parsed = null; // { n, records, bins }
   let footprintsSvc = null;
   const cellList = []; // [{ key, cx, cy, radius, idxArr }]
+  let forestCover = null; // { texture, bbox:[originX,originY,sizeX,sizeY] } once built
+
+  /**
+   * Build a low-resolution forest-coverage map (R8, 0..1) from every seed's
+   * (cx, cy) so the terrain shader can paint a treetop canopy over dense woods —
+   * the forest MASS at zero geometry cost. ~200 m texels, seed counts saturated
+   * to a coverage fraction, one box-blur pass for smooth stand edges. Cheap: a
+   * single linear pass over the ~4.1M seed positions plus the blur.
+   */
+  function buildForestCover(records, n) {
+    if (!n) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const { cx, cy } = records;
+    for (let i = 0; i < n; i += 1) {
+      const x = cx[i], y = cy[i];
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+    const pad = 400;
+    minX -= pad; minY -= pad; maxX += pad; maxY += pad;
+    const sizeX = maxX - minX, sizeY = maxY - minY;
+    const TEXEL = 200; // metres per texel
+    const W = Math.max(4, Math.min(1024, Math.round(sizeX / TEXEL)));
+    const H = Math.max(4, Math.min(2048, Math.round(sizeY / TEXEL)));
+    const count = new Float32Array(W * H);
+    for (let i = 0; i < n; i += 1) {
+      const u = ((cx[i] - minX) / sizeX) * W;
+      const v = ((cy[i] - minY) / sizeY) * H;
+      const ix = Math.min(W - 1, Math.max(0, u | 0));
+      const iy = Math.min(H - 1, Math.max(0, v | 0));
+      count[iy * W + ix] += 1;
+    }
+    // Saturate: a texel with SAT+ seeds reads as fully forested.
+    const SAT = 6;
+    const cov = new Float32Array(W * H);
+    for (let i = 0; i < W * H; i += 1) cov[i] = Math.min(count[i] / SAT, 1);
+    // One 3x3 box blur so stand edges are soft (linear filtering does the rest).
+    const out = new Uint8Array(W * H);
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        let s = 0, w = 0;
+        for (let dy = -1; dy <= 1; dy += 1) {
+          const yy = y + dy; if (yy < 0 || yy >= H) continue;
+          for (let dx = -1; dx <= 1; dx += 1) {
+            const xx = x + dx; if (xx < 0 || xx >= W) continue;
+            s += cov[yy * W + xx]; w += 1;
+          }
+        }
+        out[y * W + x] = Math.round((s / w) * 255);
+      }
+    }
+    const texture = new THREE.DataTexture(out, W, H, THREE.RedFormat, THREE.UnsignedByteType);
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.wrapS = THREE.ClampToEdgeWrapping;
+    texture.wrapT = THREE.ClampToEdgeWrapping;
+    texture.needsUpdate = true;
+    return { texture, bbox: [minX, minY, sizeX, sizeY] };
+  }
   const builtCells = new Map(); // key -> { mesh, lastUsed }
   let culledByFootprint = 0;
   let seedsTotal = 0;
@@ -173,9 +232,19 @@ export function createTinTrees({
         const radius = Math.hypot(bxMax - cellCx, byMax - cellCy) + 30;
         cellList.push({ key: `${kx}_${ky}`, cx: cellCx, cy: cellCy, radius, idxArr });
       }
+      try {
+        forestCover = buildForestCover(parsed.records, parsed.n);
+      } catch (e) {
+        console.warn('tin-trees: forest coverage map failed:', e);
+      }
     } catch (e) {
       console.warn('tin-trees: forest.bin not loaded:', e);
     }
+  }
+
+  /** The forest coverage map for the terrain canopy shader, or null until load() completes. */
+  function getForestCover() {
+    return forestCover;
   }
 
   /**
@@ -380,5 +449,5 @@ export function createTinTrees({
     return { seeds: seedsTotal, cellsLive: builtCells.size, instancesLive, culledByFootprint, density: treeDensity };
   }
 
-  return { load, cull, setVisible, setRange, setExaggeration, setDensity, getStats };
+  return { load, cull, setVisible, setRange, setExaggeration, setDensity, getStats, getForestCover };
 }
