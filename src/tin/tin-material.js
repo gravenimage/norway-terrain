@@ -194,12 +194,30 @@ float _hash2(vec2 p){
 // fine per-fragment noise couldn't provide, so flat farmland stops reading as
 // one uniform green at altitude.
 vec3 fieldColor(vec2 xy){
-  float FIELD = 195.0;                              // ~200 m fields
-  vec2 warp = vec2(_fbm(vec3(xy * 0.006, 0.0) + 11.0),
-                   _fbm(vec3(xy * 0.006, 5.0) + 22.0)) - 0.5;
-  vec2 cell = floor((xy + warp * 140.0) / FIELD);   // irregular field boundaries
-  float r  = _hash2(cell);
-  float r2 = _hash2(cell + 7.3);
+  // Irregular fields via jittered Voronoi: each pixel belongs to the nearest
+  // randomly-placed field centre, so fields are irregular convex polygons of
+  // varying size — never a square tessellation. A domain warp waves the shared
+  // borders so they aren't dead straight. FIELD ~ mean field spacing.
+  float FIELD = 230.0;
+  vec2 warp = vec2(_fbm(vec3(xy * 0.004, 0.0) + 11.0),
+                   _fbm(vec3(xy * 0.004, 9.0) + 22.0)) - 0.5;
+  vec2 p = (xy + warp * 190.0) / FIELD;
+  vec2 n = floor(p);
+  vec2 fp = fract(p);
+  float md = 8.0;
+  vec2 id = n;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 g = vec2(float(i), float(j));
+      // jittered feature point in neighbour cell (full-cell jitter = irregular)
+      vec2 o = vec2(_hash2(n + g + 0.13), _hash2(n + g + 41.7));
+      vec2 r = g + o - fp;
+      float d = dot(r, r);
+      if (d < md) { md = d; id = n + g; }
+    }
+  }
+  float rr  = _hash2(id + 3.1);
+  float rr2 = _hash2(id + 7.3);
   vec3 pastureLite = vec3(0.34, 0.50, 0.16);
   vec3 pastureMid  = vec3(0.21, 0.37, 0.13);
   vec3 pastureDeep = vec3(0.135, 0.27, 0.11);
@@ -207,13 +225,30 @@ vec3 fieldColor(vec2 xy){
   vec3 ploughed    = vec3(0.17, 0.125, 0.10);
   vec3 rapeseed    = vec3(0.66, 0.60, 0.17);
   vec3 c;
-  if      (r < 0.40) c = mix(pastureLite, pastureMid, r2);
-  else if (r < 0.62) c = mix(pastureMid, pastureDeep, r2);
-  else if (r < 0.80) c = mix(pastureLite, pastureMid, r2) * 1.04; // more fresh pasture
-  else if (r < 0.90) c = mix(hay, hay * vec3(0.9, 0.85, 0.7), r2);
-  else if (r < 0.975) c = ploughed;
-  else                c = rapeseed;
+  if      (rr < 0.40) c = mix(pastureLite, pastureMid, rr2);
+  else if (rr < 0.62) c = mix(pastureMid, pastureDeep, rr2);
+  else if (rr < 0.80) c = mix(pastureLite, pastureMid, rr2) * 1.04; // fresh pasture
+  else if (rr < 0.90) c = mix(hay, hay * vec3(0.9, 0.85, 0.7), rr2);
+  else if (rr < 0.975) c = ploughed;
+  else                 c = rapeseed;
   c *= 0.93 + 0.13 * _fbm(vec3(xy * 0.08, 3.0));    // faint within-field mottle
+  return c;
+}
+
+// Trollskog forest floor: deep damp moss dominant, dark humus/needle litter,
+// rust blueberry understory, occasional grey mossy rock — dark and green,
+// nothing like the bright farmland. Calibrated from Norwegian birch/pine/spruce
+// forest-floor photographs.
+vec3 forestFloor(vec3 wp){
+  vec3 mossDeep = vec3(0.075, 0.155, 0.075);
+  vec3 mossLite = vec3(0.145, 0.265, 0.115);
+  vec3 litter   = vec3(0.155, 0.115, 0.070);
+  vec3 rustUnd  = vec3(0.30, 0.145, 0.09);
+  vec3 mossRock = vec3(0.27, 0.31, 0.26);
+  vec3 c = mix(mossDeep, mossLite, smoothstep(0.34, 0.70, _fbm(wp * 0.09 + 60.0)));
+  c = mix(c, litter,  smoothstep(0.60, 0.86, _fbm(wp * 0.14 + 80.0)) * 0.5);
+  c = mix(c, rustUnd, smoothstep(0.72, 0.92, _fbm(wp * 0.10 + 120.0)) * 0.4);
+  c = mix(c, mossRock, smoothstep(0.80, 0.95, _fbm(wp * 0.30 + 200.0)) * 0.4);
   return c;
 }
 
@@ -225,7 +260,12 @@ vec3 fieldColor(vec2 xy){
 // wherever the ground opens up. Rock therefore comes from steepness + a low
 // bald-top term + a mesoscale noise "breakthrough" whose threshold drops as
 // the ground gets steeper/higher (thinner soil -> more rock showing).
-vec3 surfaceWeights(float zReal, float slope, vec3 wp){
+// Per-surface blend weights: vec4(rock, farmland, forest, heath). Heath is the
+// DEFAULT upland vegetation (keeps the exposed Ålgård hills heath+rock), farmland
+// is only genuinely flat+low ground, and forest is patchy sheltered stands on
+// low-mid moderate slopes — which also keeps the ground beneath wooded slopes
+// off the farmland look.
+vec4 surfaceWeights(float zReal, float slope, vec3 wp){
   float rockSlope = smoothstep(0.08, 0.34, slope);   // outcrops appear on gentle slopes already
   // Bald rock emerges gradually from mid elevation and only dominates high up
   // (inland tree line ~500-600 m). Low coastal hills stay heath-dominant, with
@@ -237,37 +277,39 @@ vec3 surfaceWeights(float zReal, float slope, vec3 wp){
   float rockPatch = smoothstep(thresh, thresh + 0.16, soilPatch);
   float rock = clamp(max(max(rockSlope, rockPatch), baldAlt * 0.85), 0.0, 1.0);
   float veg = 1.0 - rock;
-  // .y = FARMLAND (cultivated fields): the flat, low ground — Jæren and the
-  // valley floors. Cultivation needs flatness above all, so gate hard on low
-  // slope, plus a low-elevation fade. Everything else vegetated is open heath.
-  float farmF = (1.0 - smoothstep(90.0, 240.0, zReal)) * (1.0 - smoothstep(0.11, 0.30, slope));
-  float farm = veg * farmF;
-  float heath = veg * (1.0 - farmF);
-  return vec3(rock, farm, heath);
+  // Farmland: genuinely flat + low (Jæren, valley floors).
+  float farm = veg * (1.0 - smoothstep(0.055, 0.15, slope)) * (1.0 - smoothstep(110.0, 250.0, zReal));
+  float rem = veg - farm;
+  // Forest: patchy stands on sheltered low-mid moderate slopes below the tree
+  // line; a low-frequency mask makes discrete woods interleaved with open heath.
+  float forestZone = (1.0 - smoothstep(300.0, 450.0, zReal))
+                     * smoothstep(0.05, 0.17, slope) * (1.0 - smoothstep(0.5, 0.72, slope));
+  float forestMask = smoothstep(0.42, 0.64, _fbm(wp * 0.019 + 150.0));
+  float forest = rem * forestZone * forestMask;
+  float heath = rem - forest;
+  return vec4(rock, farm, forest, heath);
 }
 
-// Composite micro-relief height (0..1) at world position wp, frequencies chosen
-// per surface: rock = craggy few-metre detail, forest = ~10 m canopy blobs,
-// grass = fine tussock. Blended by surface weights so a fragment reads as the
-// texture of whatever it mostly is.
-float surfHeight(vec3 wp, vec3 wgt){
-  float hRock  = _fbm(wp * 0.14);
-  float hFor   = _fbm(wp * 0.075 + 13.0);
-  float hGrass = _fbm(wp * 0.28 + 71.0);
-  return wgt.x * hRock + wgt.y * hFor + wgt.z * hGrass;
+// Composite micro-relief height (0..1), frequency per surface: rock craggy,
+// farmland near-flat/fine, forest floor mossy lumps, heath tussock.
+float surfHeight(vec3 wp, vec4 wgt){
+  float hRock   = _fbm(wp * 0.14);
+  float hFarm   = _fbm(wp * 0.28 + 71.0);
+  float hForest = _fbm(wp * 0.09 + 13.0);
+  float hHeath  = _fbm(wp * 0.20 + 40.0);
+  return wgt.x * hRock + wgt.y * hFarm + wgt.z * hForest + wgt.w * hHeath;
 }
 
 // Bump-map: tilt the geometric normal N by the world-space gradient of
-// surfHeight (finite differences), amplitude scaled per surface (rock strongest,
-// grass subtlest) and by the runtime uBumpStrength * style multiplier.
-vec3 bumpNormal(vec3 N, vec3 wp, vec3 wgt, float amp){
+// surfHeight, amplitude per surface (rock strongest, farmland flattest).
+vec3 bumpNormal(vec3 N, vec3 wp, vec4 wgt, float amp){
   if (amp <= 0.0) return N;
   float e = 0.6; // metres
   float h  = surfHeight(wp, wgt);
   float hx = surfHeight(wp + vec3(e, 0.0, 0.0), wgt);
   float hy = surfHeight(wp + vec3(0.0, e, 0.0), wgt);
   vec2 g = vec2(hx - h, hy - h) / e;
-  float a = amp * (wgt.x * 2.4 + wgt.y * 1.3 + wgt.z * 0.7);
+  float a = amp * (wgt.x * 2.4 + wgt.y * 0.5 + wgt.z * 1.1 + wgt.w * 0.9);
   return normalize(N - vec3(g * a, 0.0));
 }
 
@@ -292,7 +334,7 @@ vec3 rampSmooth(float zReal){
 // occasional crimson bilberry, threaded with pale glacially-rounded gneiss.
 // sunExp (-1..1, +ve = faces the sun) dries the vegetation to ochre/rust and
 // warms the rock; wet (0..1, boggy hollows) greens and darkens it.
-vec3 realisticAlbedo(float zReal, float slope, vec3 wgt, vec3 wp, float sunExp, float wet){
+vec3 realisticAlbedo(float zReal, float slope, vec4 wgt, vec3 wp, float sunExp, float wet){
   // --- rock: pale bleached gneiss knobs, lichen-blotched, prominent ---
   vec3 rockDamp = vec3(0.26, 0.28, 0.29); // damp / shadowed, cool
   vec3 rockPale = vec3(0.58, 0.585, 0.56); // sun-bleached knob
@@ -333,11 +375,14 @@ vec3 realisticAlbedo(float zReal, float slope, vec3 wgt, vec3 wp, float sunExp, 
             smoothstep(0.35, 0.72, macro));
   veg = mix(veg, hHeath, smoothstep(0.72, 0.95, macro2) * 0.3); // heathery districts
 
-  // --- farmland: Jæren-style field mosaic (long-scale, per-field) ---
+  // --- farmland: Jæren-style irregular field mosaic ---
   vec3 farm = fieldColor(wp.xy);
   farm = mix(farm, farm * vec3(0.86, 0.95, 0.9), wet * 0.4); // damp/darker low fields
 
-  return wgt.x * rock + wgt.y * farm + wgt.z * veg;
+  // --- forest floor: trollskog moss/litter, distinct from farmland ---
+  vec3 forest = forestFloor(wp);
+
+  return wgt.x * rock + wgt.y * farm + wgt.z * forest + wgt.w * veg;
 }
 
 ${roadMaskUniformsGLSL}
@@ -499,9 +544,9 @@ void main() {
       else if (uStyle > 1.5) bumpMul = 1.1;  // Lush
       else if (uStyle > 0.5) bumpMul = 1.4;  // Rugged
 
-      vec3 wgt = surfaceWeights(zReal, slope, vWorld);
-      // Arid dries + browns the vegetation; Lush deepens/greens the forest.
-      if (uStyle > 2.5 && uStyle < 3.5) { wgt.z += wgt.y * 0.5; wgt.y *= 0.5; }
+      vec4 wgt = surfaceWeights(zReal, slope, vWorld);
+      // Arid pushes farmland + forest toward dry open heath.
+      if (uStyle > 2.5 && uStyle < 3.5) { wgt.w += (wgt.y + wgt.z) * 0.5; wgt.y *= 0.5; wgt.z *= 0.5; }
       // Sun exposure (aspect): does this slope face the sun's horizontal
       // direction? Dries + warms vegetation where it does. Wetness: flat,
       // low, noise-selected hollows collect water -> boggy dark-green.
