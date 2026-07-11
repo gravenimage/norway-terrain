@@ -69,6 +69,27 @@ export function projectedSizePx({ size, distance, fovYDeg, viewportHeight }) {
   return (size / (2 * halfH)) * viewportHeight;
 }
 
+/**
+ * Returns the viewport height in CSS pixels for screen-space-error calculations.
+ *
+ * A canvas's `height` is its backing-buffer height and therefore grows with device
+ * pixel ratio. Using it for LOD selection makes a DPR-2 display refine as though the
+ * viewport were twice as tall, even though the terrain occupies the same CSS-space
+ * area. `clientHeight` is the displayed height; the pixel-ratio fallback also keeps
+ * detached/test canvases with no layout box DPR-independent.
+ */
+export function cssViewportHeight(renderer) {
+  const canvas = renderer.domElement;
+  if (Number.isFinite(canvas.clientHeight) && canvas.clientHeight > 0) {
+    return canvas.clientHeight;
+  }
+
+  const pixelRatio = typeof renderer.getPixelRatio === 'function'
+    ? renderer.getPixelRatio()
+    : 1;
+  return canvas.height / Math.max(pixelRatio || 1, 1);
+}
+
 // Reference denominator for the SSE threshold — matches BORDER_STEP(z) = tileSize(z)/64,
 // the same fixed granularity used for the tile's border lattice (00-overview.md).
 const REF_DENOM = 64;
@@ -136,24 +157,48 @@ export function seedTiles(availability) {
 
 /**
  * Maps each desired tile to a drawable candidate: itself if already cached, otherwise
- * the nearest cached ancestor while requestFn(z, x, y) kicks off a fetch for the
- * desired tile in the background. Desired tiles with no cached ancestor at all (nothing
- * loaded yet on this branch) produce no candidate for this frame.
+ * the nearest cached ancestor. The coarsest available missing tile between that
+ * ancestor (or the root) and the desired tile is requested, advancing each branch by
+ * at most one level per pass so a useful fallback arrives before the final LOD. A
+ * shared ancestor requested for one branch blocks its siblings from advancing farther
+ * in the same pass. Sparse indexes with no ancestor hierarchy request the desired tile
+ * directly.
+ * Desired tiles with no cached ancestor at all (nothing loaded yet on this branch)
+ * produce no candidate for this frame.
  */
-export function resolveCandidates(desiredList, { isCachedFn, requestFn }) {
+export function resolveCandidates(desiredList, { isCachedFn, requestFn, hasTileFn = () => true }) {
   const candidates = [];
+  const requested = new Set();
+
   for (const { z, x, y } of desiredList) {
     if (isCachedFn(z, x, y)) {
       candidates.push({ z, x, y, tileZ: z, tileX: x, tileY: y });
       continue;
     }
-    requestFn(z, x, y);
+
+    // Walk toward the nearest cached ancestor, collecting only tiles present in sparse
+    // availability indexes. A tile already scheduled during this pass is a barrier:
+    // sibling branches must wait for it rather than advancing an additional level.
+    const missingPath = [];
+    let branchAlreadyAdvanced = false;
     let tz = z, tx = x, ty = y;
-    while (tz > 0 && !isCachedFn(tz, tx, ty)) {
+    while (true) {
+      if (requested.has(tileKey(tz, tx, ty))) branchAlreadyAdvanced = true;
+      if (isCachedFn(tz, tx, ty)) break;
+      if (hasTileFn(tz, tx, ty)) missingPath.push([tz, tx, ty]);
+      if (tz === 0) break;
       tz -= 1;
       tx >>= 1;
       ty >>= 1;
     }
+
+    if (!branchAlreadyAdvanced && missingPath.length > 0) {
+      const [rz, rx, ry] = missingPath[missingPath.length - 1];
+      const key = tileKey(rz, rx, ry);
+      requested.add(key);
+      requestFn(rz, rx, ry);
+    }
+
     if (isCachedFn(tz, tx, ty)) {
       candidates.push({ z, x, y, tileZ: tz, tileX: tx, tileY: ty });
     }
@@ -258,7 +303,7 @@ export function createTinLodController({
     const cy = (b.ymin + b.ymax) / 2;
     _v.set(cx, cy, 0);
     const distance = Math.max(camera.position.distanceTo(_v), 1);
-    return projectedSizePx({ size: b.size, distance, fovYDeg: camera.fov, viewportHeight: renderer.domElement.height });
+    return projectedSizePx({ size: b.size, distance, fovYDeg: camera.fov, viewportHeight: cssViewportHeight(renderer) });
   }
 
   /**
@@ -282,6 +327,7 @@ export function createTinLodController({
     const candidates = resolveCandidates(desired, {
       isCachedFn: (z, x, y) => source.isCached(z, x, y),
       requestFn: (z, x, y) => source.request(z, x, y),
+      hasTileFn: (z, x, y) => source.has(z, x, y),
     });
 
     const kept = dedupeCover(candidates);
@@ -298,7 +344,7 @@ export function createTinLodController({
       visibleMeshes.push(mesh);
       drawn += 1;
       const counts = mesh.geometry?.userData?.counts;
-      if (counts) verts += counts.tris * 3;
+      if (counts) verts += counts.surfaceVerts ?? counts.tris * 3;
     }
 
     source.evict();
@@ -309,7 +355,13 @@ export function createTinLodController({
    * Playwright smoke test (window.__tin.stats).
    */
   function getStats() {
-    return { drawn, verts, cacheSize: source.cacheSize };
+    return {
+      drawn,
+      verts,
+      cacheSize: source.cacheSize,
+      cacheBytes: source.cacheBytes ?? 0,
+      cacheByteBudget: source.cacheByteBudget ?? 0,
+    };
   }
 
   return { update, getStats };

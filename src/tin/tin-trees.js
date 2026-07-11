@@ -202,11 +202,22 @@ export function createTinTrees({
    */
   async function load(footprints = null) {
     footprintsSvc = footprints;
+    // Transfer forest and footprint data in parallel. Placement still waits for
+    // footprints before parse/build, preserving culling without a ~100 MB network
+    // waterfall after the ~88 MB footprint download.
+    const forestBufferPromise = (async () => {
+      const response = await fetchImpl(url);
+      if (!response.ok) throw new Error(`fetch ${url} -> ${response.status}`);
+      return response.arrayBuffer();
+    })();
+    // Footprints can take long enough that a failed forest request would otherwise
+    // be reported as temporarily unhandled before the awaited placement gate settles.
+    void forestBufferPromise.catch(() => {});
     if (footprints?.ready) {
       try { await footprints.ready; } catch { /* footprints.js already warns */ }
     }
     try {
-      const ab = await (await fetchImpl(url)).arrayBuffer();
+      const ab = await forestBufferPromise;
       parsed = parseForestBuffer(ab);
       treeGeom = makeTreeGeometry();
       seedsTotal = parsed.n;

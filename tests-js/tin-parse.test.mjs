@@ -210,3 +210,21 @@ test('expandTile counts skirt triangles by material id 255', async () => {
   assert.deepEqual(expanded.counts, { tris: 2, skirtTris: 1 });
   assert.deepEqual(Array.from(expanded.matv), [0, 0, 0, 255, 255, 255]);
 });
+
+test('expandTileIndexed shares vertices within a material and splits material boundaries', async () => {
+  const { parseTin1 } = await import('../src/tin/tin-parse.js');
+  const { expandTileIndexed } = await import('../src/tin/tin-geometry.js');
+  const parsed = parseTin1(buildFixture());
+  const shared = expandTileIndexed({ ...parsed, mat: new Uint8Array([0, 0]) }, 0, 0);
+  assert.equal(shared.position.length / 3, parsed.nVerts, 'same-material triangles share source vertices');
+
+  const indexed = expandTileIndexed(parsed, 0, 0);
+
+  assert.equal(indexed.index.length, parsed.nTris * 3);
+  for (let t = 0; t < parsed.nTris; t += 1) {
+    const expected = parsed.mat[t];
+    for (let c = 0; c < 3; c += 1) {
+      assert.equal(indexed.matv[indexed.index[t * 3 + c]], expected);
+    }
+  }
+});

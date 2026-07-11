@@ -153,6 +153,7 @@ vec3 terrainRamp(float zReal, float slope, vec3 N){
 // (no UVs/tangents on the TIN) — noise is evaluated at world position.
 // Additive: modes 0-3 above are untouched.
 // =====================================================================
+#ifndef TIN_DISABLE_REALISTIC
 float _hash3(vec3 p){
   p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3));
   p *= 17.0;
@@ -305,8 +306,14 @@ vec4 surfaceWeights(float zReal, float slope, vec3 wp){
   // line; a low-frequency mask makes discrete woods interleaved with open heath.
   float forestZone = (1.0 - smoothstep(300.0, 450.0, zReal))
                      * smoothstep(0.05, 0.17, slope) * (1.0 - smoothstep(0.5, 0.72, slope));
-  float forestMask = smoothstep(0.42, 0.64, _fbm(wp * 0.019 + 150.0));
-  float forest = rem * forestZone * forestMask;
+  // Do not evaluate the forest-mask FBM outside its altitude/slope zone. The
+  // old multiplication produced the same zero weight, but still paid for all
+  // four noise octaves on exposed, flat, and above-tree-line terrain.
+  float forest = 0.0;
+  if (rem > 0.0 && forestZone > 0.0) {
+    float forestMask = smoothstep(0.42, 0.64, _fbm(wp * 0.019 + 150.0));
+    forest = rem * forestZone * forestMask;
+  }
   float heath = rem - forest;
   return vec4(rock, farm, forest, heath);
 }
@@ -314,39 +321,26 @@ vec4 surfaceWeights(float zReal, float slope, vec3 wp){
 // Composite micro-relief height (0..1), frequency per surface: rock craggy,
 // farmland near-flat/fine, forest floor mossy lumps, heath tussock.
 float surfHeight(vec3 wp, vec4 wgt){
-  float hRock   = _fbm(wp * 0.14);
-  float hFarm   = _fbm(wp * 0.28 + 71.0);
-  float hForest = _fbm(wp * 0.09 + 13.0);
-  float hHeath  = _fbm(wp * 0.20 + 40.0);
-  return wgt.x * hRock + wgt.y * hFarm + wgt.z * hForest + wgt.w * hHeath;
+  // Smoothstep gives large regions exact zero weights. Keep the result
+  // identical while avoiding noise for surfaces absent from this fragment.
+  float h = 0.0;
+  if (wgt.x > 0.0) h += wgt.x * _fbm(wp * 0.14);
+  if (wgt.y > 0.0) h += wgt.y * _fbm(wp * 0.28 + 71.0);
+  if (wgt.z > 0.0) h += wgt.z * _fbm(wp * 0.09 + 13.0);
+  if (wgt.w > 0.0) h += wgt.w * _fbm(wp * 0.20 + 40.0);
+  return h;
 }
 
 // Bump-map: tilt the geometric normal N by the world-space gradient of
 // surfHeight, amplitude per surface (rock strongest, farmland flattest).
-vec3 bumpNormal(vec3 N, vec3 wp, vec4 wgt, float amp){
+vec3 bumpNormal(vec3 N, vec3 wp, vec4 wgt, float amp, float h){
   if (amp <= 0.0) return N;
   float e = 0.6; // metres
-  float h  = surfHeight(wp, wgt);
   float hx = surfHeight(wp + vec3(e, 0.0, 0.0), wgt);
   float hy = surfHeight(wp + vec3(0.0, e, 0.0), wgt);
   vec2 g = vec2(hx - h, hy - h) / e;
   float a = amp * (wgt.x * 2.4 + wgt.y * 0.5 + wgt.z * 1.1 + wgt.w * 0.9);
   return normalize(N - vec3(g * a, 0.0));
-}
-
-// Smooth elevation ramp: same 5 Rogaland stops as ramp() but linearly
-// interpolated so there are no hard banding stripes.
-vec3 rampSmooth(float zReal){
-  vec3 c0 = vec3(0.07, 0.26, 0.10);
-  vec3 c1 = vec3(0.10, 0.28, 0.11);
-  vec3 c2 = vec3(0.16, 0.28, 0.13);
-  vec3 c3 = vec3(0.18, 0.24, 0.13);
-  vec3 c4 = vec3(0.20, 0.21, 0.15);
-  vec3 col = mix(c0, c1, smoothstep(0.0, 65.0, zReal));
-  col = mix(col, c2, smoothstep(65.0, 150.0, zReal));
-  col = mix(col, c3, smoothstep(150.0, 260.0, zReal));
-  col = mix(col, c4, smoothstep(260.0, 360.0, zReal));
-  return col;
 }
 
 // Realistic albedo — palette calibrated from photographs of Edlandsfjellet /
@@ -355,7 +349,7 @@ vec3 rampSmooth(float zReal){
 // occasional crimson bilberry, threaded with pale glacially-rounded gneiss.
 // sunExp (-1..1, +ve = faces the sun) dries the vegetation to ochre/rust and
 // warms the rock; wet (0..1, boggy hollows) greens and darkens it.
-vec3 realisticAlbedo(float zReal, float slope, vec4 wgt, vec3 wp, float sunExp, float wet){
+vec3 rockAlbedo(float zReal, vec3 wp, float sunExp){
   // --- rock: pale bleached gneiss knobs, lichen-blotched, prominent ---
   vec3 rockDamp = vec3(0.26, 0.28, 0.29); // damp / shadowed, cool
   vec3 rockPale = vec3(0.58, 0.585, 0.56); // sun-bleached knob
@@ -369,7 +363,10 @@ vec3 realisticAlbedo(float zReal, float slope, vec4 wgt, vec3 wp, float sunExp, 
   // Only the genuinely high fell-tops get a touch paler (crustose lichen), and
   // gently — no near-white boost that would masquerade as snow.
   rock = mix(rock, rock * vec3(1.06, 1.07, 1.06), smoothstep(430.0, 640.0, zReal) * 0.3);
+  return rock;
+}
 
+vec3 heathAlbedo(vec3 wp, float sunExp, float wet){
   // --- heath: warm autumnal moorland, richly varied by noise + climate ---
   vec3 hRust  = vec3(0.42, 0.255, 0.13);  // Calluna autumn rust-brown  (dominant)
   vec3 hOchre = vec3(0.545, 0.44, 0.235); // Molinia dry ochre-tan       (dominant)
@@ -395,16 +392,25 @@ vec3 realisticAlbedo(float zReal, float slope, vec4 wgt, vec3 wp, float sunExp, 
   veg = mix(veg * vec3(0.92, 1.0, 1.06), veg * vec3(1.12, 1.0, 0.8),
             smoothstep(0.35, 0.72, macro));
   veg = mix(veg, hHeath, smoothstep(0.72, 0.95, macro2) * 0.3); // heathery districts
-
-  // --- farmland: Jæren-style irregular field mosaic ---
-  vec3 farm = fieldColor(wp.xy);
-  farm = mix(farm, farm * vec3(0.86, 0.95, 0.9), wet * 0.4); // damp/darker low fields
-
-  // --- forest floor: trollskog moss/litter, distinct from farmland ---
-  vec3 forest = forestFloor(wp);
-
-  return wgt.x * rock + wgt.y * farm + wgt.z * forest + wgt.w * veg;
+  return veg;
 }
+
+vec3 realisticAlbedo(float zReal, vec4 wgt, vec3 wp, float sunExp, float wet){
+  // Evaluate only surfaces which actually contribute. This preserves every
+  // palette formula and its weighted sum, while exact-zero weights avoid the
+  // otherwise unconditional 2/3/4/6 FBM calls for rock/farm/forest/heath.
+  vec3 albedo = vec3(0.0);
+  if (wgt.x > 0.0) albedo += wgt.x * rockAlbedo(zReal, wp, sunExp);
+  if (wgt.y > 0.0) {
+    vec3 farm = fieldColor(wp.xy);
+    farm = mix(farm, farm * vec3(0.86, 0.95, 0.9), wet * 0.4);
+    albedo += wgt.y * farm;
+  }
+  if (wgt.z > 0.0) albedo += wgt.z * forestFloor(wp);
+  if (wgt.w > 0.0) albedo += wgt.w * heathAlbedo(wp, sunExp, wet);
+  return albedo;
+}
+#endif
 
 ${roadMaskUniformsGLSL}
 ${roadMaskFunctionGLSL}
@@ -533,6 +539,7 @@ void main() {
     }
     col = shadedCol;
   } else {
+#ifndef TIN_DISABLE_REALISTIC
     // Realistic mode (uMode 4): same macro normal as shaded, but land surfaces
     // get procedural bump + mottling and hemispheric lighting. Water and roads
     // reuse the shaded-mode treatment so only the natural terrain look changes.
@@ -543,7 +550,6 @@ void main() {
     float zReal = vWorld.z / max(uExag, 0.001);
     float slope = 1.0 - clamp(Nmacro.z, 0.0, 1.0);
     vec3 L = normalize(uSun);
-    vec3 V = normalize(cameraPosition - vWorld);
 
     if (m == 7 || m == 8 || m == 9 || m == 11) {
       float diff = clamp(dot(Nmacro, L), 0.0, 1.0);
@@ -552,6 +558,7 @@ void main() {
                       (m == 11) ? vec3(0.10, 0.18, 0.28) :
                                   vec3(0.2392, 0.4510, 0.6235);
       vec3 shadedWater = waterCol * (0.40 + 0.70 * diff);
+      vec3 V = normalize(cameraPosition - vWorld);
       float fres = pow(1.0 - abs(dot(V, Nmacro)), 3.0) * 0.35;
       col = mix(shadedWater, vec3(0.6157, 0.7216, 0.8000), fres);
     } else if (m >= 1 && m <= 5) {
@@ -572,10 +579,13 @@ void main() {
       // direction? Dries + warms vegetation where it does. Wetness: flat,
       // low, noise-selected hollows collect water -> boggy dark-green.
       float sunExp = dot(normalize(Nmacro.xy + vec2(1e-4, 0.0)), normalize(uSun.xy));
-      float wet = smoothstep(0.13, 0.0, slope)
-                  * smoothstep(0.45, 0.78, _fbm(vWorld * 0.02 + 55.0))
-                  * (1.0 - smoothstep(220.0, 400.0, zReal));
-      vec3 albedo = realisticAlbedo(zReal, slope, wgt, vWorld, sunExp, wet);
+      float wet = 0.0;
+      float wetZone = smoothstep(0.13, 0.0, slope)
+                      * (1.0 - smoothstep(220.0, 400.0, zReal));
+      if (wetZone > 0.0) {
+        wet = wetZone * smoothstep(0.45, 0.78, _fbm(vWorld * 0.02 + 55.0));
+      }
+      vec3 albedo = realisticAlbedo(zReal, wgt, vWorld, sunExp, wet);
       if (uStyle > 1.5 && uStyle < 2.5) albedo *= vec3(0.9, 1.05, 0.9);
       if (uStyle > 2.5 && uStyle < 3.5) albedo = mix(albedo, albedo * vec3(1.15, 1.05, 0.8), 0.5);
 
@@ -588,7 +598,15 @@ void main() {
       float camDist = length(vWorld - cameraPosition);
       float detail = 1.0 - smoothstep(350.0, 3000.0, camDist);
 
-      vec3 N = bumpNormal(Nmacro, vWorld, wgt, uBumpStrength * bumpMul * detail);
+      // Central micro-height is shared by bump and AO. At/after the distance
+      // cutoff both effects have exactly zero influence, so skip all of their
+      // FBM work rather than evaluating values which are then mixed away.
+      vec3 N = Nmacro;
+      float microH = 0.5;
+      if (detail > 0.0) {
+        microH = surfHeight(vWorld, wgt);
+        N = bumpNormal(Nmacro, vWorld, wgt, uBumpStrength * bumpMul * detail, microH);
+      }
 
       // ---- forest canopy painted from the coverage map (Goals 1+2) ----
       // Where forest.bin seeds are dense, paint a treetop canopy directly on the
@@ -605,17 +623,20 @@ void main() {
       if (canopyF > 0.001) {
         float clump = _fbm(vWorld * 0.115 + 400.0);          // ~9 m crown blobs
         vec3 canopy = canopyAlbedo(vWorld, clump);
-        // Treetop relief: perturb the normal by the crown-blob gradient so the
-        // canopy is bumpy, not a flat green sheet (distance-faded like the rest).
-        float e3 = 1.4;
-        float cx = _fbm((vWorld + vec3(e3, 0.0, 0.0)) * 0.115 + 400.0);
-        float cy = _fbm((vWorld + vec3(0.0, e3, 0.0)) * 0.115 + 400.0);
-        vec2 cg = vec2(cx - clump, cy - clump) / e3;
-        vec3 Ncan = normalize(N - vec3(cg * 9.0 * detail, 0.0));
         albedo = mix(albedo, canopy, canopyF);
-        N = normalize(mix(N, Ncan, canopyF));
-        // gentle self-shadowing in the canopy gaps for depth
-        albedo *= mix(1.0, 0.7 + 0.5 * smoothstep(0.25, 0.7, clump), canopyF * detail);
+        if (detail > 0.0) {
+          // Treetop relief: perturb the normal by the crown-blob gradient so
+          // the canopy is bumpy, not a flat green sheet. Beyond the detail
+          // cutoff the old detail multiplier made this exactly N already.
+          float e3 = 1.4;
+          float cx = _fbm((vWorld + vec3(e3, 0.0, 0.0)) * 0.115 + 400.0);
+          float cy = _fbm((vWorld + vec3(0.0, e3, 0.0)) * 0.115 + 400.0);
+          vec2 cg = vec2(cx - clump, cy - clump) / e3;
+          vec3 Ncan = normalize(N - vec3(cg * 9.0 * detail, 0.0));
+          N = normalize(mix(N, Ncan, canopyF));
+          // gentle self-shadowing in the canopy gaps for depth
+          albedo *= mix(1.0, 0.7 + 0.5 * smoothstep(0.25, 0.7, clump), canopyF * detail);
+        }
       }
 
       // Snow on top, gentle slopes (kept from the shaded palette). Bare tops only
@@ -627,8 +648,11 @@ void main() {
 
       // Ambient occlusion from bump cavities (low micro-height = shadowed pit),
       // faded out with distance alongside the bump so it doesn't speckle far terrain.
-      float aoRaw = mix(0.72, 1.0, smoothstep(0.25, 0.7, surfHeight(vWorld, wgt)));
-      float ao = mix(1.0, aoRaw, detail);
+      float ao = 1.0;
+      if (detail > 0.0) {
+        float aoRaw = mix(0.72, 1.0, smoothstep(0.25, 0.7, microH));
+        ao = mix(1.0, aoRaw, detail);
+      }
       // Hemispheric ambient: cool blue sky above, warm ground bounce below —
       // the low-sun Nordic autumn key is warm golden, the fill cool, which
       // gives sunlit crests a warm glow and shaded hollows a cool cast.
@@ -640,10 +664,19 @@ void main() {
       col = albedo * (amb * 0.6 * ao + sunCol * diff * 0.9 + amb * wrap * 0.12);
       // Very faint near-field sheen on wet rock / snow only (kept low + distance-
       // faded: specular on a bumped normal is the worst sparkle source).
-      vec3 H = normalize(L + V);
-      float spec = pow(clamp(dot(N, H), 0.0, 1.0), 24.0) * (wgt.x * 0.04 + snowF * 0.12) * detail;
-      col += spec * sunCol;
+      if (detail > 0.0 && (wgt.x > 0.0 || snowF > 0.0)) {
+        vec3 V = normalize(cameraPosition - vWorld);
+        vec3 H = normalize(L + V);
+        float spec = pow(clamp(dot(N, H), 0.0, 1.0), 24.0) * (wgt.x * 0.04 + snowF * 0.12) * detail;
+        col += spec * sunCol;
+      }
     }
+#else
+    // The lightweight modes 0-3 program excludes the large Natural function
+    // graph entirely. tin-app swaps to the pre-created realistic material before
+    // assigning mode 4, so this is only a defensive fallback.
+    col = base;
+#endif
   }
 
   float fogF = smoothstep(uFogNear, uFogFar, length(vWorld - cameraPosition));
@@ -666,6 +699,7 @@ export function createTinMaterial({
   fogNear = 4000,
   fogFar = 60000,
   sun = [0.4, 0.7, 0.6],
+  realisticEnabled = true,
 } = {}) {
   const uPalette = MATERIAL_COLORS.map((hex) => new THREE.Vector3(...hexToRgb01(hex)));
 
@@ -675,6 +709,7 @@ export function createTinMaterial({
   blankForest.needsUpdate = true;
 
   return new THREE.ShaderMaterial({
+    defines: realisticEnabled ? {} : { TIN_DISABLE_REALISTIC: 1 },
     uniforms: {
       uExag: { value: uExag },
       uMode: { value: uMode },

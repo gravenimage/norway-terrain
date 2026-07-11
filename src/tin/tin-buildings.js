@@ -86,11 +86,19 @@ export function createTinBuildings({ THREE, scene, elevationMax = 1800, url = 'b
    * "never let a missing optional asset break bootstrap" convention.
    */
   async function load(footprints = null) {
+    // Transfer buildings and footprint data in parallel; only the placement/build
+    // phase needs the completed footprint index.
+    const buildingBufferPromise = (async () => {
+      const response = await fetchImpl(url);
+      if (!response.ok) throw new Error(`fetch ${url} -> ${response.status}`);
+      return response.arrayBuffer();
+    })();
+    void buildingBufferPromise.catch(() => {});
     if (footprints?.ready) {
       try { await footprints.ready; } catch { /* footprints.js already warns */ }
     }
     try {
-      const ab = await (await fetchImpl(url)).arrayBuffer();
+      const ab = await buildingBufferPromise;
       const { n, records, bins } = parseBuildingsBuffer(ab);
       const houseGeom = makeHouseGeometry();
       let totalCells = 0;

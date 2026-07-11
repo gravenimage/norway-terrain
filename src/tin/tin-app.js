@@ -157,10 +157,9 @@ function createLoadingTracker() {
   /**
    * Wraps `fetch` with byte-level progress reporting for one loading-overlay item, returning a
    * fetchImpl-compatible function (`(url, opts) => Promise<Response>`) suitable for the
-   * `fetchImpl` option every tin-* loader module already accepts. Reads the response body via
-   * its stream reader (tracking Content-Length-relative percentage as chunks arrive), then
-   * reconstructs a plain `Response` from the fully-read bytes so callers can still use
-   * `.ok`/`.json()`/`.arrayBuffer()` exactly as if this were the original fetch.
+   * `fetchImpl` option every tin-* loader module already accepts. The response body is wrapped
+   * in a progress-reporting pass-through stream, so the eventual consumer owns the only
+   * full-file allocation instead of retaining chunks and concatenating another copy first.
    */
   function trackedFetch(key) {
     return async (url, opts) => {
@@ -178,37 +177,52 @@ function createLoadingTracker() {
       }
       const total = Number(res.headers.get('content-length')) || 0;
       const reader = res.body.getReader();
-      const chunks = [];
       let loaded = 0;
       let lastRender = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        chunks.push(value);
-        loaded += value.byteLength;
-        const now = performance.now();
-        if (now - lastRender > 80 || (total && loaded >= total)) {
-          lastRender = now;
-          setItem(key, { status: 'loading', loaded, total });
-        }
-      }
-      const bytes = new Uint8Array(loaded);
-      let cursor = 0;
-      for (const c of chunks) { bytes.set(c, cursor); cursor += c.byteLength; }
+      const prefix = new Uint8Array(8);
+      let prefixLength = 0;
+      const stream = new ReadableStream({
+        async pull(controller) {
+          try {
+            const { done, value } = await reader.read();
+            if (done) {
+              let note = 'parsing…';
+              if (key === 'forest' && prefixLength >= 8) {
+                try {
+                  const n = new DataView(prefix.buffer).getUint32(4, true);
+                  note = `parsing forest seeds: ${n.toLocaleString()}…`;
+                } catch { /* keep generic note */ }
+              }
+              setItem(key, { status: 'parsing', loaded, total: total || loaded, note });
+              controller.close();
+              return;
+            }
+            if (prefixLength < prefix.length) {
+              const n = Math.min(prefix.length - prefixLength, value.byteLength);
+              prefix.set(value.subarray(0, n), prefixLength);
+              prefixLength += n;
+            }
+            loaded += value.byteLength;
+            const now = performance.now();
+            if (now - lastRender > 80 || (total && loaded >= total)) {
+              lastRender = now;
+              setItem(key, { status: 'loading', loaded, total });
+            }
+            controller.enqueue(value);
+          } catch (error) {
+            controller.error(error);
+          }
+        },
+        cancel(reason) {
+          return reader.cancel(reason);
+        },
+      });
 
-      // Stage text for the post-download parse step. forest.bin's seed count sits right after
-      // the 4-byte magic (see forest-parse.js's parseForestBuffer), so it's peeked here for a
-      // concrete "parsing forest seeds: N..." message rather than a generic one.
-      let note = 'parsing…';
-      if (key === 'forest' && bytes.byteLength >= 8) {
-        try {
-          const n = new DataView(bytes.buffer).getUint32(4, true);
-          note = `parsing forest seeds: ${n.toLocaleString()}…`;
-        } catch { /* keep generic note */ }
-      }
-      setItem(key, { status: 'parsing', loaded: bytes.byteLength, total: total || bytes.byteLength, note });
-
-      return new Response(bytes.buffer, { status: res.status, statusText: res.statusText });
+      return new Response(stream, {
+        status: res.status,
+        statusText: res.statusText,
+        headers: res.headers,
+      });
     };
   }
 
@@ -333,6 +347,7 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   window.__tin = {
     stats: { drawn: 0, verts: 0, cacheSize: 0, fps: 0 },
     loading: loading.state,
+    realisticReady: false,
     controls,
     camera,
     flyTo(x, y, alt = 200, southOffset = 150) {
@@ -354,11 +369,13 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   // commands rather than surfacing as a console error or a silently empty page.
   loading.setItem('meta', { status: 'loading' });
   let metaOk = false;
+  let probedMeta = null;
   try {
     const probe = await fetch('tin/meta.json');
     metaOk = probe.ok;
     if (metaOk) {
       const total = Number(probe.headers.get('content-length')) || 0;
+      probedMeta = await probe.json();
       loading.setItem('meta', { status: 'done', loaded: total, total });
     } else {
       loading.setItem('meta', { status: 'error' });
@@ -375,7 +392,12 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     return;
   }
 
-  const material = createTinMaterial({ uExag: 1.4, uMode: 3 });
+  // Keep modes 0-3 in a small shader program so the driver's first terrain
+  // compile does not parse/optimise Natural's large procedural function graph.
+  // Realistic has its own program and is swapped onto the same cached meshes.
+  const material = createTinMaterial({ uExag: 1.4, uMode: 3, realisticEnabled: false });
+  const realisticMaterial = createTinMaterial({ uExag: 1.4, uMode: 4, realisticEnabled: true });
+  const terrainMaterials = [material, realisticMaterial];
   const culler = createFrustumCuller(THREE);
 
   // Shaded mode (mats 1-5) needs the same road grid/refs/cls lookup textures the old
@@ -386,7 +408,9 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   // merging them into material.uniforms now (by reference) is enough to pick up the
   // live update with no further wiring.
   const tinRoadGrid = createTinRoadGrid({ THREE, fetchImpl: loading.trackedFetch('osm') });
-  Object.assign(material.uniforms, tinRoadGrid.uniforms);
+  for (const terrainMaterial of terrainMaterials) {
+    Object.assign(terrainMaterial.uniforms, tinRoadGrid.uniforms);
+  }
   tinRoadGrid.ready
     .then(() => loading.setItem('osm', { status: 'done' }))
     .catch((e) => { loading.setItem('osm', { status: 'error' }); console.warn('[tin] road grid failed to load', e); });
@@ -420,18 +444,33 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
         // paints a treetop canopy over dense woods (dense-forest mass, zero geometry).
         const cover = tinTrees.getForestCover?.();
         if (cover) {
-          material.uniforms.uForestTex.value = cover.texture;
-          material.uniforms.uForestBBox.value.set(cover.bbox[0], cover.bbox[1], cover.bbox[2], cover.bbox[3]);
-          material.uniforms.uForestReady.value = 1;
+          for (const terrainMaterial of terrainMaterials) {
+            terrainMaterial.uniforms.uForestTex.value = cover.texture;
+            terrainMaterial.uniforms.uForestBBox.value.set(cover.bbox[0], cover.bbox[1], cover.bbox[2], cover.bbox[3]);
+            terrainMaterial.uniforms.uForestReady.value = 1;
+          }
         }
         loading.setItem('forest', { status: 'done' });
       })
       .catch((e) => { loading.setItem('forest', { status: 'error' }); console.warn('[tin] trees failed to load', e); });
   }
-  const _deferHeavy = window.requestIdleCallback || ((cb) => setTimeout(cb, 700));
-  _deferHeavy(startHeavyAssets, { timeout: 3000 });
+  let heavyAssetsScheduled = false;
+  function scheduleHeavyAssetsAfterFirstTerrain() {
+    if (heavyAssetsScheduled) return;
+    heavyAssetsScheduled = true;
+    // requestIdleCallback may run between the first few animation frames. Delay
+    // registration until a coarse terrain cover is visible so ~200 MB of optional
+    // feature IO/parsing cannot compete with first paint and initial navigation.
+    setTimeout(() => {
+      if (window.requestIdleCallback) window.requestIdleCallback(startHeavyAssets, { timeout: 5000 });
+      else setTimeout(startHeavyAssets, 0);
+    }, 1500);
+  }
 
-  const tinSource = createTinSource({ material });
+  // Shaded/realistic modes do not need per-corner barycentrics or baked flat normals.
+  // Start with the indexed-by-material surface representation; wire/fill modes can
+  // switch cached tiles back to the exact expanded representation on demand.
+  const tinSource = createTinSource({ material, geometryMode: 'surface', metaData: probedMeta });
   const meta = await tinSource.metaReady;
 
   // Work around a gap in tin-source.js: createTinSource builds THREE.Mesh
@@ -441,13 +480,36 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   // rules), wrap `request` here to add each newly built mesh to a local group
   // exactly once, the first time its fetch resolves. This is reported as a
   // deviation; a follow-up should fold scene-adding into tin-source.js itself
-  // (or hand it a group directly) so this workaround can be removed, and should
-  // also address that evicted tiles' meshes are left parented in the group
-  // (harmless — invisible, only a small stale-node bookkeeping cost — but not
-  // reclaimed) since eviction doesn't report which keys it dropped.
+  // (or hand it a group directly) so this wrapper can be removed. The source now
+  // detaches meshes through removeFromParent() when evicting them, so this group
+  // no longer accumulates stale scene nodes during exploration.
   const tinGroup = new THREE.Group();
   scene.add(tinGroup);
   const addedMeshes = new WeakSet();
+  let realisticCompileScheduled = false;
+  function scheduleRealisticCompile() {
+    if (realisticCompileScheduled || typeof renderer.compileAsync !== 'function') return;
+    realisticCompileScheduled = true;
+    setTimeout(() => {
+      const compileWhenIdle = () => {
+        const sourceMesh = tinGroup.children.find((child) => child.geometry);
+        if (!sourceMesh) {
+          realisticCompileScheduled = false;
+          return;
+        }
+        const compileScene = new THREE.Scene();
+        const probe = new THREE.Mesh(sourceMesh.geometry, realisticMaterial);
+        probe.frustumCulled = false;
+        compileScene.add(probe);
+        renderer.compileAsync(compileScene, camera)
+          .then(() => { window.__tin.realisticReady = true; })
+          .catch((error) => { console.warn('[tin] realistic shader warm-up failed', error); })
+          .finally(() => compileScene.remove(probe));
+      };
+      if (window.requestIdleCallback) window.requestIdleCallback(compileWhenIdle, { timeout: 2000 });
+      else setTimeout(compileWhenIdle, 0);
+    }, 250);
+  }
   function requestAndTrack(z, x, y) {
     tinSource.request(z, x, y).then(() => {
       const mesh = tinSource.getMesh(z, x, y);
@@ -464,6 +526,8 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     request: requestAndTrack,
     evict: () => tinSource.evict(),
     get cacheSize() { return tinSource.cacheSize; },
+    get cacheBytes() { return tinSource.cacheBytes; },
+    get cacheByteBudget() { return tinSource.cacheByteBudget; },
   };
 
   // ---------- UI state ----------
@@ -493,20 +557,24 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   const treeDensityVEl = document.getElementById('treeDensityv');
 
   modeEl.addEventListener('change', () => {
-    material.uniforms.uMode.value = Number(modeEl.value);
+    const mode = Number(modeEl.value);
+    const selectedMaterial = mode >= 4 ? realisticMaterial : material;
+    selectedMaterial.uniforms.uMode.value = mode;
+    tinSource.setMaterial(selectedMaterial);
+    tinSource.setGeometryMode(mode >= 3 ? 'surface' : 'expanded');
   });
   styleEl.addEventListener('change', () => {
-    material.uniforms.uStyle.value = Number(styleEl.value);
+    realisticMaterial.uniforms.uStyle.value = Number(styleEl.value);
   });
   bumpEl.addEventListener('input', () => {
     const b = Number(bumpEl.value);
     bumpVEl.textContent = b.toFixed(2);
-    material.uniforms.uBumpStrength.value = b;
+    realisticMaterial.uniforms.uBumpStrength.value = b;
   });
   exagEl.addEventListener('input', () => {
     exag = Number(exagEl.value);
     exagVEl.textContent = exag.toFixed(2);
-    material.uniforms.uExag.value = exag;
+    for (const terrainMaterial of terrainMaterials) terrainMaterial.uniforms.uExag.value = exag;
     tinBuildings.setExaggeration(exag);
     tinTrees.setExaggeration(exag);
   });
@@ -524,7 +592,9 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   showTreesEl.addEventListener('change', () => {
     tinTrees.setVisible(showTreesEl.checked);
     // The painted canopy is part of "forest", so the checkbox gates it too.
-    material.uniforms.uForestShow.value = showTreesEl.checked ? 1 : 0;
+    for (const terrainMaterial of terrainMaterials) {
+      terrainMaterial.uniforms.uForestShow.value = showTreesEl.checked ? 1 : 0;
+    }
   });
   bldRangeEl.addEventListener('input', () => {
     bldRangeMetres = Number(bldRangeEl.value) * 1000;
@@ -598,8 +668,10 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     const camTargetDist = camera.position.distanceTo(controls.target);
     const fogFar = Math.max(45000, 3.0 * camTargetDist);
     const fogNear = 0.5 * fogFar;
-    material.uniforms.uFogFar.value = fogFar;
-    material.uniforms.uFogNear.value = fogNear;
+    for (const terrainMaterial of terrainMaterials) {
+      terrainMaterial.uniforms.uFogFar.value = fogFar;
+      terrainMaterial.uniforms.uFogNear.value = fogNear;
+    }
   }
 
   /**
@@ -634,12 +706,13 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     const bldStats = tinBuildings.getStats();
     const treeStats = tinTrees.getStats();
     window.__tin.stats = {
-      drawn: stats.drawn, verts: stats.verts, cacheSize: stats.cacheSize, fps,
+      drawn: stats.drawn, verts: stats.verts, cacheSize: stats.cacheSize,
+      cacheBytes: stats.cacheBytes, cacheByteBudget: stats.cacheByteBudget, fps,
       buildings: bldStats, trees: treeStats,
     };
     tcountEl.textContent = String(stats.drawn);
     vcountEl.textContent = String(stats.verts);
-    ccountEl.textContent = String(stats.cacheSize);
+    ccountEl.textContent = `${stats.cacheSize} (${Math.round(stats.cacheBytes / 1048576)} MB)`;
     fpsEl.textContent = String(fps);
     bcountEl.textContent = `${bldStats.kept.toLocaleString()} (${bldStats.skippedFootprint.toLocaleString()} blocked)`;
     trcountEl.textContent = `${treeStats.instancesLive.toLocaleString()} live / ${treeStats.seeds.toLocaleString()} seeds in ${treeStats.cellsLive} cells (density ${treeStats.density})`;
@@ -648,6 +721,8 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     // per-tile byte tracking would be noisy (hundreds of small requests) for little benefit.
     if (loading.state.items.tiles.status !== 'done' && stats.drawn > 0) {
       loading.setItem('tiles', { status: 'done' });
+      scheduleRealisticCompile();
+      scheduleHeavyAssetsAfterFirstTerrain();
     }
 
     renderer.render(scene, camera);

@@ -79,3 +79,68 @@ export function expandTile(parsed, centerX, centerY) {
 
   return { position, bary, matv, normal, counts: { tris: nTris, skirtTris } };
 }
+
+/**
+ * Builds an indexed surface representation for shaded/realistic rendering. Vertices
+ * are shared within each material region and split only where a source vertex touches
+ * triangles with different material ids, keeping per-triangle material interpolation
+ * exact. Barycentric/flat-normal placeholders keep the shared all-modes shader's
+ * attribute contract valid; modes that need their real values use expandTile instead.
+ */
+export function expandTileIndexed(parsed, centerX, centerY) {
+  const {
+    originX, originY, tileSize, nTris,
+    qx, qy, zArr, tri, mat,
+  } = parsed;
+
+  const cornerCount = nTris * 3;
+  const sourceVertex = new Uint32Array(cornerCount);
+  const vertexMaterial = new Uint8Array(cornerCount);
+  const cornerIndex = new Uint32Array(cornerCount);
+  const lookup = new Map();
+  let vertexCount = 0;
+  let skirtTris = 0;
+
+  for (let t = 0; t < nTris; t += 1) {
+    const materialId = mat[t];
+    if (materialId === 255) skirtTris += 1;
+    for (let c = 0; c < 3; c += 1) {
+      const corner = t * 3 + c;
+      const vi = tri[corner];
+      // TIN1 indices are uint16 and material ids uint8, so this numeric key is
+      // collision-free and cheaper than allocating a string for every corner.
+      const key = vi * 256 + materialId;
+      let out = lookup.get(key);
+      if (out === undefined) {
+        out = vertexCount;
+        lookup.set(key, out);
+        sourceVertex[out] = vi;
+        vertexMaterial[out] = materialId;
+        vertexCount += 1;
+      }
+      cornerIndex[corner] = out;
+    }
+  }
+
+  const position = new Float32Array(vertexCount * 3);
+  const bary = new Float32Array(vertexCount * 3); // inactive in surface modes
+  const matv = new Float32Array(vertexCount);
+  const normal = new Float32Array(vertexCount * 3); // derivative normals are used
+  for (let out = 0; out < vertexCount; out += 1) {
+    const vi = sourceVertex[out];
+    const o = out * 3;
+    position[o] = originX + (qx[vi] / 65535) * tileSize - centerX;
+    position[o + 1] = originY + (qy[vi] / 65535) * tileSize - centerY;
+    position[o + 2] = zArr[vi];
+    matv[out] = vertexMaterial[out];
+    normal[o + 2] = 1;
+  }
+
+  const index = vertexCount <= 65535
+    ? Uint16Array.from(cornerIndex)
+    : cornerIndex;
+  return {
+    position, bary, matv, normal, index,
+    counts: { tris: nTris, skirtTris, surfaceVerts: vertexCount },
+  };
+}

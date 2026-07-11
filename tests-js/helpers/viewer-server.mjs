@@ -84,23 +84,8 @@ export async function startViewerServer({ port = 8765, timeoutMs = DEFAULT_TIMEO
 }
 
 function killWindowsProcessTree(pid) {
-  const script = `
-$ErrorActionPreference = 'SilentlyContinue'
-$root = ${pid}
-$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId
-$ids = New-Object System.Collections.Generic.List[int]
-function Add-Children([int]$parent) {
-  foreach ($proc in $all | Where-Object { $_.ParentProcessId -eq $parent }) {
-    Add-Children ([int]$proc.ProcessId)
-    $ids.Add([int]$proc.ProcessId)
-  }
-}
-Add-Children $root
-$ids.Add($root)
-foreach ($id in $ids | Select-Object -Unique) {
-  Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
-}
-`;
-
-  spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { stdio: 'ignore' });
+  // taskkill performs the same descendant-tree cleanup without a Win32_Process
+  // CIM inventory. The latter can take minutes or hang under restricted Windows
+  // environments, leaving uv/python/browser children behind after smoke tests.
+  spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
 }

@@ -61,6 +61,50 @@ test('projectedSizePx clamps distance to at least 1 to avoid division blowups', 
   assert.equal(atZero, atOne);
 });
 
+test('CSS viewport height keeps LOD refinement independent of device pixel ratio', async () => {
+  const { computeDesiredSet, cssViewportHeight, projectedSizePx } = await import('../src/tin/tin-lod.js');
+  const renderers = [
+    { domElement: { clientHeight: 800, height: 800 }, getPixelRatio: () => 1 },
+    { domElement: { clientHeight: 800, height: 1600 }, getPixelRatio: () => 2 },
+  ];
+  const available = new Set([
+    '0_0_0',
+    '1_0_0', '1_1_0', '1_0_1', '1_1_1',
+  ]);
+
+  const desiredAtEachDpr = renderers.map((renderer) => computeDesiredSet({
+    maxZ: 1,
+    hasTileFn: (z, x, y) => available.has(`${z}_${x}_${y}`),
+    tileBoundsFn: (z, x, y) => ({ z, x, y, size: 64 }),
+    inFrustumFn: () => true,
+    projectedSizePxFn: (bounds) => projectedSizePx({
+      size: bounds.size,
+      distance: 100,
+      fovYDeg: 90,
+      viewportHeight: cssViewportHeight(renderer),
+    }),
+    // 800 CSS px projects the root to 256 px (SSE 4), so it must not refine.
+    // The old DPR-scaled 1600 px height produced SSE 8 and refined on DPR 2.
+    ssePx: 5,
+  }));
+
+  assert.equal(cssViewportHeight(renderers[0]), 800);
+  assert.equal(cssViewportHeight(renderers[1]), 800);
+  assert.deepEqual(desiredAtEachDpr, [
+    [{ z: 0, x: 0, y: 0 }],
+    [{ z: 0, x: 0, y: 0 }],
+  ]);
+});
+
+test('CSS viewport height falls back to backing-buffer height divided by DPR', async () => {
+  const { cssViewportHeight } = await import('../src/tin/tin-lod.js');
+  const renderer = {
+    domElement: { clientHeight: 0, height: 1500 },
+    getPixelRatio: () => 2,
+  };
+  assert.equal(cssViewportHeight(renderer), 750);
+});
+
 test('computeDesiredSet refines fully-covered subtrees and stops at missing children or low SSE', async () => {
   const { computeDesiredSet } = await import('../src/tin/tin-lod.js');
 
@@ -123,7 +167,7 @@ test('computeDesiredSet never visits a tile absent from the availability index',
   assert.deepEqual(desired, []);
 });
 
-test('resolveCandidates walks up to the nearest cached ancestor and requests missing tiles', async () => {
+test('resolveCandidates walks up to the nearest cached ancestor and advances each missing path one level', async () => {
   const { resolveCandidates } = await import('../src/tin/tin-lod.js');
 
   const cached = new Set(['1_0_0']); // only z1 (0,0) is cached
@@ -146,8 +190,49 @@ test('resolveCandidates walks up to the nearest cached ancestor and requests mis
   assert.deepEqual(requestCalls, [
     [2, 0, 0],
     [2, 1, 0],
-    [1, 1, 0],
+    [0, 0, 0],
   ]);
+});
+
+test('resolveCandidates advances shared missing ancestor chains one coarse level per update', async () => {
+  const { resolveCandidates } = await import('../src/tin/tin-lod.js');
+  const desired = [
+    { z: 3, x: 0, y: 0 },
+    { z: 3, x: 1, y: 0 },
+  ];
+  const cached = new Set();
+
+  function requestsForUpdate() {
+    const calls = [];
+    resolveCandidates(desired, {
+      isCachedFn: (z, x, y) => cached.has(`${z}_${x}_${y}`),
+      requestFn: (z, x, y) => calls.push([z, x, y]),
+      hasTileFn: () => true,
+    });
+    return calls;
+  }
+
+  assert.deepEqual(requestsForUpdate(), [[0, 0, 0]]);
+  cached.add('0_0_0');
+  assert.deepEqual(requestsForUpdate(), [[1, 0, 0]]);
+  cached.add('1_0_0');
+  assert.deepEqual(requestsForUpdate(), [[2, 0, 0]]);
+  cached.add('2_0_0');
+  assert.deepEqual(requestsForUpdate(), [[3, 0, 0], [3, 1, 0]]);
+});
+
+test('resolveCandidates skips unavailable ancestors for sparse subset indexes', async () => {
+  const { resolveCandidates } = await import('../src/tin/tin-lod.js');
+  const requestCalls = [];
+  resolveCandidates(
+    [{ z: 5, x: 9, y: 17 }],
+    {
+      isCachedFn: () => false,
+      requestFn: (z, x, y) => requestCalls.push([z, x, y]),
+      hasTileFn: (z, x, y) => z === 5 && x === 9 && y === 17,
+    },
+  );
+  assert.deepEqual(requestCalls, [[5, 9, 17]]);
 });
 
 test('resolveCandidates returns cached tiles directly without requesting them', async () => {
