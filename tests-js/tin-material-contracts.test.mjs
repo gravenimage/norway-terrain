@@ -22,6 +22,25 @@ test('Natural shader shares micro-height and hard-skips zero-detail work', async
   assert.match(source, /if \(detail > 0\.0\) \{[\s\S]*?float cx = _fbm[\s\S]*?float cy = _fbm/);
 });
 
+test('Natural shader shares one aperiodic map-space ecology field', async () => {
+  const source = await readFile(sourceUrl, 'utf8');
+
+  assert.match(source, /vec4 ecologyField\(vec2 xy\)/);
+  assert.match(source, /vec4 eco = ecologyField\(vWorld\.xy\)/);
+  assert.match(source, /surfaceWeights\(zReal, slope, eco\)/);
+  assert.match(source, /realisticAlbedo\(zReal, wgt, vWorld, eco, sunExp, wet, albedoDetail\)/);
+  assert.match(source, /ECO_ROT \* p \* 2\.03/);
+  assert.match(source, /float albedoDetail = 1\.0 - smoothstep\(800\.0, 3200\.0, camDist\)/);
+});
+
+test('Natural shader keeps generated crop parcels off ordinary hillsides', async () => {
+  const source = await readFile(sourceUrl, 'utf8');
+
+  assert.match(source, /smoothstep\(0\.018, 0\.075, slope\)/);
+  assert.doesNotMatch(source, /smoothstep\(0\.055, 0\.15, slope\)/);
+  assert.match(source, /float sunExp = dot\(Neco\.xy, normalize\(uSun\.xy\)\)/);
+});
+
 test('Natural shader omits the unused duplicate smooth ramp helper', async () => {
   const source = await readFile(sourceUrl, 'utf8');
 

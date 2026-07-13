@@ -19,9 +19,15 @@ async function loadCreateTinSource() {
     constructor(array, itemSize) { this.array = array; this.itemSize = itemSize; }
   }
   class BufferGeometry {
-    constructor() { this.attributes = {}; this.userData = {}; this.disposed = false; }
+    constructor() {
+      this.attributes = {};
+      this.userData = {};
+      this.disposed = false;
+      this.vertexNormalsComputed = false;
+    }
     setAttribute(name, attribute) { this.attributes[name] = attribute; }
     setIndex(attribute) { this.index = attribute; }
+    computeVertexNormals() { this.vertexNormalsComputed = true; }
     dispose() { this.disposed = true; }
   }
   class Mesh {
@@ -148,7 +154,7 @@ test('byte budget remains soft for visible cover meshes', async () => {
   assert.equal(source.cacheBytes, 120);
 });
 
-test('surface geometry is indexed and wire-mode conversion disposes the old buffers', async () => {
+test('surface geometry lazily smooths normals and wire-mode conversion disposes old buffers', async () => {
   const createTinSource = await loadCreateTinSource();
   const source = createTinSource({
     metaUrl: 'meta.json', geometryMode: 'surface', cacheByteBudget: Infinity,
@@ -160,13 +166,21 @@ test('surface geometry is indexed and wire-mode conversion disposes the old buff
   const mesh = source.getMesh(0, 0, 0);
   const indexedGeometry = mesh.geometry;
   assert.ok(indexedGeometry.index, 'surface representation should retain an index');
+  assert.equal(indexedGeometry.vertexNormalsComputed, false,
+    'shaded startup should not eagerly compute smooth normals');
+  source.ensureSmoothSurfaceNormals();
+  assert.equal(indexedGeometry.vertexNormalsComputed, true,
+    'Natural should smooth cached normals on demand');
+  await source.request(1, 0, 0);
+  assert.equal(source.getMesh(1, 0, 0).geometry.vertexNormalsComputed, true,
+    'surface tiles loaded after Natural selection should start with smooth normals');
   assert.equal(source.geometryMode, 'surface');
 
   source.setGeometryMode('expanded');
   assert.equal(indexedGeometry.disposed, true);
   assert.equal(mesh.geometry.index, undefined);
   assert.equal(source.geometryMode, 'expanded');
-  assert.equal(source.cacheBytes, 120);
+  assert.equal(source.cacheBytes, 240);
 });
 
 test('material swaps update cached and future tile meshes', async () => {

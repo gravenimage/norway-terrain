@@ -559,6 +559,7 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   modeEl.addEventListener('change', () => {
     const mode = Number(modeEl.value);
     const selectedMaterial = mode >= 4 ? realisticMaterial : material;
+    if (mode >= 4) tinSource.ensureSmoothSurfaceNormals();
     selectedMaterial.uniforms.uMode.value = mode;
     tinSource.setMaterial(selectedMaterial);
     tinSource.setGeometryMode(mode >= 3 ? 'surface' : 'expanded');

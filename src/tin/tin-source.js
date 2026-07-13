@@ -31,13 +31,14 @@ function expandedByteLength(expanded) {
     + (expanded.index?.byteLength ?? 0);
 }
 
-function buildGeometry(THREE, expanded) {
+function buildGeometry(THREE, expanded, smoothSurfaceNormals = false) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(expanded.position, 3));
   geometry.setAttribute('bary', new THREE.BufferAttribute(expanded.bary, 3));
   geometry.setAttribute('matv', new THREE.BufferAttribute(expanded.matv, 1));
   geometry.setAttribute('normal', new THREE.BufferAttribute(expanded.normal, 3));
   if (expanded.index) geometry.setIndex(new THREE.BufferAttribute(expanded.index, 1));
+  if (expanded.index && smoothSurfaceNormals) geometry.computeVertexNormals();
   geometry.userData.counts = expanded.counts;
   return geometry;
 }
@@ -76,6 +77,9 @@ export function createTinSource({
   let cacheBytes = 0;
   let activeGeometryMode = geometryMode;
   let activeMaterial = material;
+  // Shaded mode uses derivative normals, so do not add a CPU normal pass to its
+  // startup. Natural requests smooth classification normals lazily on selection.
+  let smoothSurfaceNormals = false;
   // key -> { abort() }, tracks in-flight fetches for dedupe + cancellation on evict
   const inflight = new Map();
 
@@ -169,7 +173,7 @@ export function createTinSource({
       const expanded = activeGeometryMode === 'surface'
         ? expandTileIndexed(parsed, centerX, centerY)
         : expandTile(parsed, centerX, centerY);
-      const geometry = buildGeometry(THREE, expanded);
+      const geometry = buildGeometry(THREE, expanded, smoothSurfaceNormals);
 
       const mesh = new THREE.Mesh(geometry, activeMaterial);
       mesh.visible = false;
@@ -206,7 +210,7 @@ export function createTinSource({
       const expanded = next === 'surface'
         ? expandTileIndexed(entry.parsed, centerX, centerY)
         : expandTile(entry.parsed, centerX, centerY);
-      const geometry = buildGeometry(THREE, expanded);
+      const geometry = buildGeometry(THREE, expanded, smoothSurfaceNormals);
       const byteLength = expandedByteLength(expanded);
       entry.geometry.dispose();
       cacheBytes += byteLength - entry.byteLength;
@@ -225,6 +229,20 @@ export function createTinSource({
     for (const entry of cache.values()) entry.mesh.material = nextMaterial;
   }
 
+  /**
+   * Lazily averages indexed surface normals for Natural's ecological slope and
+   * aspect decisions. Existing tiles are updated in place; future surface tiles
+   * receive smooth normals during their normal geometry build. Once computed we
+   * keep them—the other modes ignore this attribute, so reverting would be waste.
+   */
+  function ensureSmoothSurfaceNormals() {
+    if (smoothSurfaceNormals) return;
+    smoothSurfaceNormals = true;
+    for (const entry of cache.values()) {
+      if (entry.geometry.index) entry.geometry.computeVertexNormals();
+    }
+  }
+
   return {
     metaReady,
     has,
@@ -233,6 +251,7 @@ export function createTinSource({
     request,
     setGeometryMode,
     setMaterial,
+    ensureSmoothSurfaceNormals,
     evict,
     abortPending,
     get cacheSize() { return cache.size; },

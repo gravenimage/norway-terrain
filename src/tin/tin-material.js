@@ -184,11 +184,56 @@ float _fbm(vec3 p){
   for (int o = 0; o < 4; o++){ s += a * _vnoise(p); p *= 2.02; a *= 0.5; }
   return s;
 }
-// 2-D cell hash, 0..1 — used to give each farm field its own crop tint.
+// 2-D cell hash, 0..1 — used by the cheaper horizontal ecology noise and to
+// give each farm field its own crop tint.
 float _hash2(vec2 p){
   p = fract(p * vec2(123.34, 456.21));
   p += dot(p, p + 45.32);
   return fract(p.x * p.y);
+}
+
+// Natural communities are laid out in map space: drainage and heath management
+// follow ridges/hollows, not the exaggerated Z axis. Rotating and translating
+// every octave removes the nested grid rhythm of the old 3-D FBMs. Two broad
+// octaves drive the domain warp, while three unequal octaves describe the
+// ecological patches. This complete shared field costs less than two old FBMs.
+const mat2 ECO_ROT = mat2(0.80, -0.60, 0.60, 0.80);
+float _vnoise2(vec2 p){
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  float a = _hash2(i);
+  float b = _hash2(i + vec2(1.0, 0.0));
+  float c = _hash2(i + vec2(0.0, 1.0));
+  float d = _hash2(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float _fbm2wide(vec2 p){
+  float s = 0.64 * _vnoise2(p);
+  p = ECO_ROT * p * 2.07 + vec2(17.1, 31.7);
+  s += 0.36 * _vnoise2(p);
+  return s;
+}
+float _fbm2r(vec2 p){
+  float s = 0.57 * _vnoise2(p);
+  p = ECO_ROT * p * 2.03 + vec2(19.1, 7.7);
+  s += 0.28 * _vnoise2(p);
+  p = ECO_ROT * p * 2.11 + vec2(-11.3, 23.9);
+  s += 0.15 * _vnoise2(p);
+  return s;
+}
+
+// x/y: broad maritime/drainage drift and the warp vector; z: ~300 m terrain
+// mosaic; w: nested ~95 m heath-age/scrub structure. The 520 m domain warp
+// makes patches asymmetric and ridge-like instead of a field of equal blobs.
+vec4 ecologyField(vec2 xy){
+  vec2 q = xy * 0.00072;
+  float wx = _fbm2wide(q + vec2(13.1, 7.3));
+  float wy = _fbm2wide(ECO_ROT * q + vec2(-9.7, 21.9));
+  vec2 p = xy + (vec2(wx, wy) - 0.5) * 520.0;
+  float meso = _fbm2r(p * 0.0034 + vec2(5.4, 23.2));
+  float scrub = _fbm2r(ECO_ROT * p * 0.0105 + vec2(37.1, -8.6));
+  return vec4(wx, wy, meso, scrub);
 }
 
 // Jæren-style field patchwork. The flat coastal plain south of Stavanger is a
@@ -198,14 +243,13 @@ float _hash2(vec2 p){
 // give each a distinct flat crop colour; this is the LONG-SCALE variation the
 // fine per-fragment noise couldn't provide, so flat farmland stops reading as
 // one uniform green at altitude.
-vec3 fieldColor(vec2 xy){
+vec3 fieldColor(vec2 xy, vec4 eco){
   // Irregular fields via jittered Voronoi: each pixel belongs to the nearest
   // randomly-placed field centre, so fields are irregular convex polygons of
   // varying size — never a square tessellation. A domain warp waves the shared
   // borders so they aren't dead straight. FIELD ~ mean field spacing.
   float FIELD = 230.0;
-  vec2 warp = vec2(_fbm(vec3(xy * 0.004, 0.0) + 11.0),
-                   _fbm(vec3(xy * 0.004, 9.0) + 22.0)) - 0.5;
+  vec2 warp = eco.xy - 0.5;
   vec2 p = (xy + warp * 190.0) / FIELD;
   vec2 n = floor(p);
   vec2 fp = fract(p);
@@ -223,12 +267,12 @@ vec3 fieldColor(vec2 xy){
   }
   float rr  = _hash2(id + 3.1);
   float rr2 = _hash2(id + 7.3);
-  vec3 pastureLite = vec3(0.34, 0.50, 0.16);
-  vec3 pastureMid  = vec3(0.21, 0.37, 0.13);
-  vec3 pastureDeep = vec3(0.135, 0.27, 0.11);
-  vec3 hay         = vec3(0.55, 0.49, 0.27);
+  vec3 pastureLite = vec3(0.29, 0.39, 0.16);
+  vec3 pastureMid  = vec3(0.22, 0.32, 0.14);
+  vec3 pastureDeep = vec3(0.16, 0.25, 0.12);
+  vec3 hay         = vec3(0.46, 0.41, 0.24);
   vec3 ploughed    = vec3(0.17, 0.125, 0.10);
-  vec3 rapeseed    = vec3(0.66, 0.60, 0.17);
+  vec3 rapeseed    = vec3(0.55, 0.51, 0.19);
   vec3 c;
   if      (rr < 0.40) c = mix(pastureLite, pastureMid, rr2);
   else if (rr < 0.62) c = mix(pastureMid, pastureDeep, rr2);
@@ -236,7 +280,7 @@ vec3 fieldColor(vec2 xy){
   else if (rr < 0.90) c = mix(hay, hay * vec3(0.9, 0.85, 0.7), rr2);
   else if (rr < 0.975) c = ploughed;
   else                 c = rapeseed;
-  c *= 0.93 + 0.13 * _fbm(vec3(xy * 0.08, 3.0));    // faint within-field mottle
+  c *= 0.96 + 0.08 * eco.w;                          // correlated within-field drift
   return c;
 }
 
@@ -244,16 +288,19 @@ vec3 fieldColor(vec2 xy){
 // rust blueberry understory, occasional grey mossy rock — dark and green,
 // nothing like the bright farmland. Calibrated from Norwegian birch/pine/spruce
 // forest-floor photographs.
-vec3 forestFloor(vec3 wp){
-  vec3 mossDeep = vec3(0.075, 0.155, 0.075);
-  vec3 mossLite = vec3(0.145, 0.265, 0.115);
-  vec3 litter   = vec3(0.155, 0.115, 0.070);
-  vec3 rustUnd  = vec3(0.30, 0.145, 0.09);
-  vec3 mossRock = vec3(0.27, 0.31, 0.26);
-  vec3 c = mix(mossDeep, mossLite, smoothstep(0.34, 0.70, _fbm(wp * 0.09 + 60.0)));
-  c = mix(c, litter,  smoothstep(0.60, 0.86, _fbm(wp * 0.14 + 80.0)) * 0.5);
-  c = mix(c, rustUnd, smoothstep(0.72, 0.92, _fbm(wp * 0.10 + 120.0)) * 0.4);
-  c = mix(c, mossRock, smoothstep(0.80, 0.95, _fbm(wp * 0.30 + 200.0)) * 0.4);
+vec3 forestFloor(vec3 wp, vec4 eco, float albedoDetail){
+  vec3 mossDeep = vec3(0.080, 0.135, 0.075);
+  vec3 mossLite = vec3(0.140, 0.220, 0.110);
+  vec3 litter   = vec3(0.155, 0.120, 0.080);
+  vec3 rustUnd  = vec3(0.235, 0.155, 0.095);
+  vec3 mossRock = vec3(0.245, 0.270, 0.235);
+  float grainRaw = _vnoise2(ECO_ROT * wp.xy * 0.085 + vec2(61.0, 19.0));
+  float grain = mix(0.5, grainRaw, albedoDetail);
+  float damp = clamp(0.45 * eco.x + 0.35 * eco.z + 0.20 * eco.y, 0.0, 1.0);
+  vec3 moss = mix(mossDeep, mossLite, 0.35 + 0.45 * grain);
+  vec3 c = mix(litter, moss, 0.48 + 0.38 * damp);
+  c = mix(c, rustUnd, (1.0 - damp) * (0.04 + 0.10 * eco.w));
+  c = mix(c, mossRock, 0.05 * smoothstep(0.66, 0.94, grain));
   return c;
 }
 
@@ -262,15 +309,15 @@ vec3 forestFloor(vec3 wp){
 // so woods read an order of magnitude denser than the instanced 3D trees could
 // afford. clump (the ~9 m crown-blob noise) is shared with the canopy bump so
 // sunlit crowns and shaded gaps line up. Species drift adds warm pine/larch.
-vec3 canopyAlbedo(vec3 wp, float clump){
-  vec3 conDark = vec3(0.045, 0.105, 0.055); // shaded spruce crown / gap
-  vec3 conMid  = vec3(0.095, 0.195, 0.090);
-  vec3 conLite = vec3(0.165, 0.305, 0.135); // sunlit crown
+vec3 canopyAlbedo(vec3 wp, float clump, vec4 eco){
+  vec3 conDark = vec3(0.055, 0.095, 0.055); // shaded spruce crown / gap
+  vec3 conMid  = vec3(0.105, 0.165, 0.085);
+  vec3 conLite = vec3(0.180, 0.245, 0.130); // sunlit crown
   vec3 c = mix(conDark, conMid, smoothstep(0.30, 0.60, clump));
   c = mix(c, conLite, smoothstep(0.60, 0.86, clump) * 0.8);
-  float species = _fbm(wp * 0.03 + 500.0);  // stands of pine/larch vs spruce
-  c = mix(c, c * vec3(1.18, 1.02, 0.62), smoothstep(0.58, 0.9, species) * 0.35); // warm needleleaf
-  c = mix(c, c * vec3(0.82, 0.92, 0.85), smoothstep(0.42, 0.12, species) * 0.3);  // deep damp spruce
+  float species = clamp(0.60 * eco.x + 0.40 * eco.y, 0.0, 1.0);
+  c = mix(c, c * vec3(1.10, 1.01, 0.78), smoothstep(0.58, 0.9, species) * 0.12);
+  c = mix(c, c * vec3(0.88, 0.94, 0.90), smoothstep(0.42, 0.12, species) * 0.16);
   return c;
 }
 
@@ -287,33 +334,27 @@ vec3 canopyAlbedo(vec3 wp, float clump){
 // is only genuinely flat+low ground, and forest is patchy sheltered stands on
 // low-mid moderate slopes — which also keeps the ground beneath wooded slopes
 // off the farmland look.
-vec4 surfaceWeights(float zReal, float slope, vec3 wp){
-  float rockSlope = smoothstep(0.08, 0.34, slope);   // outcrops appear on gentle slopes already
+vec4 surfaceWeights(float zReal, float slope, vec4 eco){
+  float rockSlope = smoothstep(0.07, 0.38, slope);
   // Bald rock emerges gradually from mid elevation and only dominates high up
   // (inland tree line ~500-600 m). Low coastal hills stay heath-dominant, with
   // rock breaking through from slope + patch terms, not blanket elevation.
   float baldAlt   = smoothstep(300.0, 560.0, zReal);
-  float openness  = clamp(rockSlope * 0.8 + baldAlt * 0.7, 0.0, 1.0);
-  float soilPatch = _fbm(wp * 0.028 + 40.0);         // ~35 m rock/soil patchiness
-  float thresh    = mix(0.72, 0.18, openness);       // thinner soil -> lower threshold -> more rock
-  float rockPatch = smoothstep(thresh, thresh + 0.16, soilPatch);
-  float rock = clamp(max(max(rockSlope, rockPatch), baldAlt * 0.85), 0.0, 1.0);
+  float soilThin = clamp(0.82 * rockSlope + 0.45 * baldAlt + 0.26 * (eco.z - 0.5), 0.0, 1.0);
+  float rock = smoothstep(0.18, 0.82, soilThin);
   float veg = 1.0 - rock;
   // Farmland: genuinely flat + low (Jæren, valley floors).
-  float farm = veg * (1.0 - smoothstep(0.055, 0.15, slope)) * (1.0 - smoothstep(110.0, 250.0, zReal));
+  float farmSuit = (1.0 - smoothstep(0.018, 0.075, slope))
+                   * (1.0 - smoothstep(115.0, 235.0, zReal));
+  float farm = veg * 0.94 * smoothstep(0.12, 0.88, farmSuit);
   float rem = veg - farm;
   // Forest: patchy stands on sheltered low-mid moderate slopes below the tree
   // line; a low-frequency mask makes discrete woods interleaved with open heath.
-  float forestZone = (1.0 - smoothstep(300.0, 450.0, zReal))
-                     * smoothstep(0.05, 0.17, slope) * (1.0 - smoothstep(0.5, 0.72, slope));
-  // Do not evaluate the forest-mask FBM outside its altitude/slope zone. The
-  // old multiplication produced the same zero weight, but still paid for all
-  // four noise octaves on exposed, flat, and above-tree-line terrain.
-  float forest = 0.0;
-  if (rem > 0.0 && forestZone > 0.0) {
-    float forestMask = smoothstep(0.42, 0.64, _fbm(wp * 0.019 + 150.0));
-    forest = rem * forestZone * forestMask;
-  }
+  float forestZone = (1.0 - smoothstep(310.0, 470.0, zReal))
+                     * smoothstep(0.025, 0.14, slope) * (1.0 - smoothstep(0.42, 0.68, slope));
+  float forestClimate = smoothstep(0.18, 0.82,
+    0.50 * eco.x + 0.30 * eco.y + 0.20 * eco.z);
+  float forest = rem * forestZone * mix(0.12, 0.74, forestClimate);
   float heath = rem - forest;
   return vec4(rock, farm, forest, heath);
 }
@@ -321,14 +362,10 @@ vec4 surfaceWeights(float zReal, float slope, vec3 wp){
 // Composite micro-relief height (0..1), frequency per surface: rock craggy,
 // farmland near-flat/fine, forest floor mossy lumps, heath tussock.
 float surfHeight(vec3 wp, vec4 wgt){
-  // Smoothstep gives large regions exact zero weights. Keep the result
-  // identical while avoiding noise for surfaces absent from this fragment.
-  float h = 0.0;
-  if (wgt.x > 0.0) h += wgt.x * _fbm(wp * 0.14);
-  if (wgt.y > 0.0) h += wgt.y * _fbm(wp * 0.28 + 71.0);
-  if (wgt.z > 0.0) h += wgt.z * _fbm(wp * 0.09 + 13.0);
-  if (wgt.w > 0.0) h += wgt.w * _fbm(wp * 0.20 + 40.0);
-  return h;
+  float coarse = _vnoise2(wp.xy * 0.075 + vec2(17.0, 83.0));
+  float fine = _vnoise2(ECO_ROT * wp.xy * 0.21 + vec2(73.0, 19.0));
+  float fineMix = dot(wgt, vec4(0.55, 0.08, 0.32, 0.62));
+  return mix(coarse, fine, clamp(fineMix, 0.0, 1.0));
 }
 
 // Bump-map: tilt the geometric normal N by the world-space gradient of
@@ -349,15 +386,17 @@ vec3 bumpNormal(vec3 N, vec3 wp, vec4 wgt, float amp, float h){
 // occasional crimson bilberry, threaded with pale glacially-rounded gneiss.
 // sunExp (-1..1, +ve = faces the sun) dries the vegetation to ochre/rust and
 // warms the rock; wet (0..1, boggy hollows) greens and darkens it.
-vec3 rockAlbedo(float zReal, vec3 wp, float sunExp){
+vec3 rockAlbedo(float zReal, vec3 wp, float sunExp, float albedoDetail){
   // --- rock: pale bleached gneiss knobs, lichen-blotched, prominent ---
   vec3 rockDamp = vec3(0.26, 0.28, 0.29); // damp / shadowed, cool
   vec3 rockPale = vec3(0.58, 0.585, 0.56); // sun-bleached knob
-  float rband = _fbm(wp * 0.09 + 7.0);    // mesoscale banding / migmatite streaks
+  float rbandRaw = _fbm(wp * 0.09 + 7.0); // mesoscale banding / migmatite streaks
+  float rband = mix(0.5, rbandRaw, 0.35 + 0.65 * albedoDetail);
   vec3 rock = mix(rockDamp, rockPale, smoothstep(0.22, 0.8, rband));
   float lich = _fbm(wp * 0.55 + 3.0);     // fine crustose lichen
-  rock = mix(rock, vec3(0.55, 0.50, 0.32), smoothstep(0.56, 0.9, lich) * 0.55); // ochre map lichen
-  rock = mix(rock, vec3(0.29, 0.36, 0.32), smoothstep(0.44, 0.1, lich) * 0.5);  // grey-green damp
+  rock = mix(rock, vec3(0.55, 0.50, 0.32), smoothstep(0.56, 0.9, lich) * 0.55 * albedoDetail); // ochre map lichen
+  float dampLichen = 1.0 - smoothstep(0.10, 0.44, lich);
+  rock = mix(rock, vec3(0.29, 0.36, 0.32), dampLichen * 0.5 * albedoDetail); // grey-green damp
   rock += (rband - 0.5) * 0.06; // extra tonal spread so it never reads as a flat sheet
   rock = mix(rock, rock * vec3(1.05, 1.0, 0.92), clamp(sunExp, 0.0, 1.0) * 0.28); // sunlit warmth
   // Only the genuinely high fell-tops get a touch paler (crustose lichen), and
@@ -366,48 +405,64 @@ vec3 rockAlbedo(float zReal, vec3 wp, float sunExp){
   return rock;
 }
 
-vec3 heathAlbedo(vec3 wp, float sunExp, float wet){
-  // --- heath: warm autumnal moorland, richly varied by noise + climate ---
-  vec3 hRust  = vec3(0.42, 0.255, 0.13);  // Calluna autumn rust-brown  (dominant)
-  vec3 hOchre = vec3(0.545, 0.44, 0.235); // Molinia dry ochre-tan       (dominant)
-  vec3 hOlive = vec3(0.225, 0.255, 0.125);// crowberry damp olive-green
-  vec3 hCrim  = vec3(0.44, 0.16, 0.135);  // bilberry crimson            (occasional)
-  vec3 hHeath = vec3(0.34, 0.20, 0.27);   // Calluna purple bloom        (occasional)
-  float g1 = _fbm(wp * 0.14 + 30.0);      // rust <-> ochre grain
-  float g2 = _fbm(wp * 0.055 + 90.0);     // larger olive / damp patches
-  vec3 veg = mix(hRust, hOchre, smoothstep(0.35, 0.72, g1));
-  // olive takes hold in the damper / shaded / lower ground
-  float oliveF = smoothstep(0.45, 0.8, g2) * (0.45 + 0.55 * (1.0 - clamp(sunExp, 0.0, 1.0)));
-  veg = mix(veg, hOlive, oliveF * 0.7);
-  veg = mix(veg, hCrim,  smoothstep(0.78, 0.93, _fbm(wp * 0.11 + 210.0)) * 0.55); // crimson flecks
-  veg = mix(veg, hHeath, smoothstep(0.74, 0.9,  _fbm(wp * 0.08 + 320.0)) * 0.5);  // heather flecks
-  // climate: sun-baked crests dry to ochre; boggy hollows go dark olive-green
-  veg = mix(veg, veg * vec3(1.1, 1.02, 0.82), clamp(sunExp, 0.0, 1.0) * 0.35);
-  veg = mix(veg, mix(hOlive, vec3(0.16, 0.20, 0.12), 0.4), wet * 0.7);
-  // LONG-SCALE regional drift (~1 km): whole hillsides lean drier-browner or
-  // greener, and some districts turn heathery — so medium-rugged country stops
-  // reading as one uniform tone across kilometres.
-  float macro  = _fbm(wp * 0.0011 + 200.0);
-  float macro2 = _fbm(wp * 0.0017 + 410.0);
-  veg = mix(veg * vec3(0.92, 1.0, 1.06), veg * vec3(1.12, 1.0, 0.8),
-            smoothstep(0.35, 0.72, macro));
-  veg = mix(veg, hHeath, smoothstep(0.72, 0.95, macro2) * 0.3); // heathery districts
+vec3 heathAlbedo(vec3 wp, vec4 eco, float sunExp, float wet, float albedoDetail){
+  // Maritime late-summer heath is one low-chroma olive/umber family. Drainage
+  // and time since management move continuously through that family; colour is
+  // no longer selected by independent thresholded noise masks.
+  vec3 calluna = vec3(0.290, 0.235, 0.155); // dry mature heather / peat
+  vec3 molinia = vec3(0.340, 0.310, 0.180); // young/intermediate purple moor-grass
+  vec3 dampHeath = vec3(0.180, 0.215, 0.140);
+  vec3 bog = vec3(0.120, 0.160, 0.120);
+  vec3 coarseScrub = vec3(0.205, 0.210, 0.135);
+  vec3 heatherBloom = vec3(0.270, 0.190, 0.245);
+
+  float moisture = clamp(0.44 * eco.x + 0.36 * eco.z + 0.20 * eco.y
+                         + 0.38 * wet - 0.08 * max(sunExp, 0.0), 0.0, 1.0);
+  float age = smoothstep(0.10, 0.90, eco.w);
+  float young = 1.0 - smoothstep(0.28, 0.58, age);
+  float old = smoothstep(0.58, 0.90, age);
+
+  vec3 dryCommunity = mix(calluna, molinia, 0.18 + 0.38 * young);
+  dryCommunity = mix(dryCommunity, coarseScrub, old * 0.24);
+  vec3 wetCommunity = mix(dampHeath, bog,
+    smoothstep(0.52, 0.90, moisture) * (0.45 + 0.55 * wet));
+  vec3 veg = mix(dryCommunity, wetCommunity,
+    smoothstep(0.18, 0.82, moisture) * 0.72);
+
+  // Purple is a sparse seasonal cast across older, drier heather—not a new
+  // species-colour island. Fine noise only changes value by a few percent.
+  float bloom = 0.10 * smoothstep(0.58, 0.92, 0.55 * age + 0.45 * eco.y)
+                * (1.0 - 0.50 * moisture);
+  veg = mix(veg, heatherBloom, bloom);
+  float grain = _vnoise2(ECO_ROT * wp.xy * 0.14 + vec2(29.0, 71.0));
+  veg *= 1.0 + (grain - 0.5) * 0.08 * albedoDetail;
+
+  // Exposure and wetness alter value more than hue, then a common neutral-olive
+  // veil binds neighbouring communities together under maritime light.
+  veg = mix(veg, veg * vec3(1.035, 1.015, 0.95), max(sunExp, 0.0) * 0.12);
+  veg = mix(veg, bog, wet * 0.34);
+  float luma = dot(veg, vec3(0.2126, 0.7152, 0.0722));
+  veg = mix(vec3(luma), veg, 0.90);
+  veg = mix(veg, vec3(0.225, 0.225, 0.165), 0.06);
   return veg;
 }
 
-vec3 realisticAlbedo(float zReal, vec4 wgt, vec3 wp, float sunExp, float wet){
-  // Evaluate only surfaces which actually contribute. This preserves every
-  // palette formula and its weighted sum, while exact-zero weights avoid the
-  // otherwise unconditional 2/3/4/6 FBM calls for rock/farm/forest/heath.
+vec3 realisticAlbedo(float zReal, vec4 wgt, vec3 wp, vec4 eco, float sunExp, float wet, float albedoDetail){
+  // Evaluate only surfaces which actually contribute. The shared ecology field
+  // has already paid for the macro structure, and absent palettes do no work.
   vec3 albedo = vec3(0.0);
-  if (wgt.x > 0.0) albedo += wgt.x * rockAlbedo(zReal, wp, sunExp);
+  if (wgt.x > 0.0) albedo += wgt.x * rockAlbedo(zReal, wp, sunExp, albedoDetail);
   if (wgt.y > 0.0) {
-    vec3 farm = fieldColor(wp.xy);
+    vec3 farm = fieldColor(wp.xy, eco);
     farm = mix(farm, farm * vec3(0.86, 0.95, 0.9), wet * 0.4);
     albedo += wgt.y * farm;
   }
-  if (wgt.z > 0.0) albedo += wgt.z * forestFloor(wp);
-  if (wgt.w > 0.0) albedo += wgt.w * heathAlbedo(wp, sunExp, wet);
+  if (wgt.z > 0.0) albedo += wgt.z * forestFloor(wp, eco, albedoDetail);
+  if (wgt.w > 0.0) albedo += wgt.w * heathAlbedo(wp, eco, sunExp, wet, albedoDetail);
+  // A very mild shared grade keeps surface boundaries ecological rather than
+  // reading as unrelated swatches, while preserving rock/field value contrast.
+  float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+  albedo = mix(vec3(luma), albedo, 0.90);
   return albedo;
 }
 #endif
@@ -547,8 +602,14 @@ void main() {
     vec3 fdy = dFdy(vWorld);
     vec3 Nmacro = normalize(cross(fdx, fdy));
     if (Nmacro.z < 0.0) Nmacro = -Nmacro;
+    // Surface-mode tiles carry area-averaged vertex normals. Use that smooth
+    // landform normal for ecological classification and snow; keep the exact
+    // derivative normal for lighting and close rock relief. Correct it for the
+    // interactive vertical exaggeration with the inverse-transpose scale.
+    vec3 Neco = normalize(vec3(vNormal.xy, vNormal.z / max(uExag, 0.001)));
+    if (Neco.z < 0.0) Neco = -Neco;
     float zReal = vWorld.z / max(uExag, 0.001);
-    float slope = 1.0 - clamp(Nmacro.z, 0.0, 1.0);
+    float slope = 1.0 - clamp(Neco.z, 0.0, 1.0);
     vec3 L = normalize(uSun);
 
     if (m == 7 || m == 8 || m == 9 || m == 11) {
@@ -572,20 +633,29 @@ void main() {
       else if (uStyle > 1.5) bumpMul = 1.1;  // Lush
       else if (uStyle > 0.5) bumpMul = 1.4;  // Rugged
 
-      vec4 wgt = surfaceWeights(zReal, slope, vWorld);
+      float camDist = length(vWorld - cameraPosition);
+      float albedoDetail = 1.0 - smoothstep(800.0, 3200.0, camDist);
+      vec4 eco = ecologyField(vWorld.xy);
+      // Fade the finest scrub octave toward the mesoscale field before it is
+      // smaller than a screen pixel; procedural albedo has no texture mipmaps.
+      eco.w = mix(eco.z, eco.w, 1.0 - smoothstep(1200.0, 6000.0, camDist));
+      vec4 wgt = surfaceWeights(zReal, slope, eco);
       // Arid pushes farmland + forest toward dry open heath.
       if (uStyle > 2.5 && uStyle < 3.5) { wgt.w += (wgt.y + wgt.z) * 0.5; wgt.y *= 0.5; wgt.z *= 0.5; }
       // Sun exposure (aspect): does this slope face the sun's horizontal
       // direction? Dries + warms vegetation where it does. Wetness: flat,
       // low, noise-selected hollows collect water -> boggy dark-green.
-      float sunExp = dot(normalize(Nmacro.xy + vec2(1e-4, 0.0)), normalize(uSun.xy));
+      // The horizontal component naturally fades aspect on nearly-flat ground;
+      // normalizing it used to give tiny TIN facets a full dry/wet colour flip.
+      float sunExp = dot(Neco.xy, normalize(uSun.xy));
       float wet = 0.0;
       float wetZone = smoothstep(0.13, 0.0, slope)
                       * (1.0 - smoothstep(220.0, 400.0, zReal));
       if (wetZone > 0.0) {
-        wet = wetZone * smoothstep(0.45, 0.78, _fbm(vWorld * 0.02 + 55.0));
+        float wetSignal = 0.55 * eco.x + 0.25 * eco.y + 0.20 * eco.z;
+        wet = wetZone * smoothstep(0.28, 0.76, wetSignal);
       }
-      vec3 albedo = realisticAlbedo(zReal, wgt, vWorld, sunExp, wet);
+      vec3 albedo = realisticAlbedo(zReal, wgt, vWorld, eco, sunExp, wet, albedoDetail);
       if (uStyle > 1.5 && uStyle < 2.5) albedo *= vec3(0.9, 1.05, 0.9);
       if (uStyle > 2.5 && uStyle < 3.5) albedo = mix(albedo, albedo * vec3(1.15, 1.05, 0.8), 0.5);
 
@@ -595,7 +665,6 @@ void main() {
       // (where you'd actually look at it), smoothly gone by a few km — the far
       // field then matches the clean "Matte" look. This is the no-mipmap
       // analogue of texture LOD.
-      float camDist = length(vWorld - cameraPosition);
       float detail = 1.0 - smoothstep(350.0, 3000.0, camDist);
 
       // Central micro-height is shared by bump and AO. At/after the distance
@@ -617,21 +686,25 @@ void main() {
         vec2 fuv = (vWorld.xy - uForestBBox.xy) / uForestBBox.zw;
         if (fuv.x > 0.001 && fuv.x < 0.999 && fuv.y > 0.001 && fuv.y < 0.999) {
           float cov = texture2D(uForestTex, fuv).r;
-          canopyF = smoothstep(0.14, 0.55, cov);
+          canopyF = smoothstep(0.08, 0.67, cov + (eco.z - 0.5) * 0.08);
         }
       }
       if (canopyF > 0.001) {
-        float clump = _fbm(vWorld * 0.115 + 400.0);          // ~9 m crown blobs
-        vec3 canopy = canopyAlbedo(vWorld, clump);
-        albedo = mix(albedo, canopy, canopyF);
+        float clumpRaw = _fbm2r(ECO_ROT * vWorld.xy * 0.095 + vec2(83.0, 41.0));
+        float clump = mix(0.5, clumpRaw, detail);
+        vec3 canopy = canopyAlbedo(vWorld, clump, eco);
+        float canopyCore = smoothstep(0.28, 1.0, canopyF);
+        vec3 edgeCanopy = mix(albedo * vec3(0.88, 0.96, 0.85), canopy,
+                              0.45 + 0.55 * canopyCore);
+        albedo = mix(albedo, edgeCanopy, canopyF);
         if (detail > 0.0) {
           // Treetop relief: perturb the normal by the crown-blob gradient so
           // the canopy is bumpy, not a flat green sheet. Beyond the detail
           // cutoff the old detail multiplier made this exactly N already.
           float e3 = 1.4;
-          float cx = _fbm((vWorld + vec3(e3, 0.0, 0.0)) * 0.115 + 400.0);
-          float cy = _fbm((vWorld + vec3(0.0, e3, 0.0)) * 0.115 + 400.0);
-          vec2 cg = vec2(cx - clump, cy - clump) / e3;
+          float cx = _fbm2r(ECO_ROT * (vWorld.xy + vec2(e3, 0.0)) * 0.095 + vec2(83.0, 41.0));
+          float cy = _fbm2r(ECO_ROT * (vWorld.xy + vec2(0.0, e3)) * 0.095 + vec2(83.0, 41.0));
+          vec2 cg = vec2(cx - clumpRaw, cy - clumpRaw) / e3;
           vec3 Ncan = normalize(N - vec3(cg * 9.0 * detail, 0.0));
           N = normalize(mix(N, Ncan, canopyF));
           // gentle self-shadowing in the canopy gaps for depth
@@ -641,7 +714,10 @@ void main() {
 
       // Snow on top, gentle slopes (kept from the shaded palette). Bare tops only
       // — heavy canopy sheds snow, so suppress it under dense forest.
-      float snowF = smoothstep(380.0, 470.0, zReal) * (1.0 - smoothstep(0.28, 0.55, slope)) * (1.0 - canopyF * 0.85);
+      // The Natural art direction is late summer / early autumn. Persistent
+      // snow belongs on the higher inland plateaus, not every 400 m Rogaland
+      // hill; this also keeps the coastal heath references seasonally coherent.
+      float snowF = smoothstep(720.0, 900.0, zReal) * (1.0 - smoothstep(0.28, 0.55, slope)) * (1.0 - canopyF * 0.85);
       albedo = mix(albedo, vec3(0.94, 0.96, 0.99), snowF);
       // WATER_BANK (10) reads as wet gravel like shaded mode.
       if (m == 10) albedo = mix(albedo, vec3(0.3608, 0.3529, 0.3137), 0.5);
@@ -653,15 +729,14 @@ void main() {
         float aoRaw = mix(0.72, 1.0, smoothstep(0.25, 0.7, microH));
         ao = mix(1.0, aoRaw, detail);
       }
-      // Hemispheric ambient: cool blue sky above, warm ground bounce below —
-      // the low-sun Nordic autumn key is warm golden, the fill cool, which
-      // gives sunlit crests a warm glow and shaded hollows a cool cast.
-      vec3 amb = mix(vec3(0.32, 0.29, 0.24), vec3(0.50, 0.58, 0.72), N.z * 0.5 + 0.5);
+      // Soft maritime daylight: retain a gentle cool sky / warm ground split,
+      // without recolouring adjacent facets blue and orange.
+      vec3 amb = mix(vec3(0.34, 0.32, 0.28), vec3(0.52, 0.57, 0.64), N.z * 0.5 + 0.5);
       float diff = clamp(dot(N, L), 0.0, 1.0);
-      vec3 sunCol = vec3(1.12, 0.95, 0.72); // warm low golden sun
+      vec3 sunCol = vec3(1.06, 1.00, 0.90);
       // Soft wrap so terrain facing just past the terminator isn't pitch black.
       float wrap = clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
-      col = albedo * (amb * 0.6 * ao + sunCol * diff * 0.9 + amb * wrap * 0.12);
+      col = albedo * (amb * 0.64 * ao + sunCol * diff * 0.82 + amb * wrap * 0.16);
       // Very faint near-field sheen on wet rock / snow only (kept low + distance-
       // faded: specular on a bumped normal is the worst sparkle source).
       if (detail > 0.0 && (wgt.x > 0.0 || snowF > 0.0)) {
