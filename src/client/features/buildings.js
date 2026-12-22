@@ -96,7 +96,7 @@ export function parseBuildingsBuffer(buffer) {
  * mutated in place, load() is fire-and-forget, and visibility is combined with
  * amenities elsewhere through the shared showBld toggle.
  */
-export function createBuildingSystem({ camera, invalidate = () => {}, THREE, scene, buildingsGroup, buildingUniforms, buildingMaterial, elevationMax = 14835, obstacles = null }) {
+export function createBuildingSystem({ camera, roadTerrain, invalidate = () => {}, THREE, scene, buildingsGroup, buildingUniforms, buildingMaterial, elevationMax = 14835, obstacles = null }) {
   void scene;
   const buildingCells = [];
   const cellSphere = THREE.Sphere ? new THREE.Sphere() : null;
@@ -202,6 +202,7 @@ export function createBuildingSystem({ camera, invalidate = () => {}, THREE, sce
         const dist = camera.position.distanceTo(cellCenter);
         const visible = (dist - cell.radius) < rangeMetres && frustum.intersectsSphere(cellSphere);
         cell.mesh.visible = visible;
+        if (visible) roadTerrain?.drape(cell);
       }
     },
     /**

@@ -187,6 +187,29 @@ test('update advances progress by speed*dt and stops at endpoint', async () => {
   } finally { restore(); }
 });
 
+test('a parked teleport picks up late terrain, driving prefetch follows direction', async () => {
+  const {camera,controls,canvas}=makeStubs();
+  let hit, ahead;
+  const roadTerrain={sample:()=>hit,prefetch:p=>{ahead=p;}};
+  const sys=createRoadTripSystem({camera,controls,canvas,roadTerrain,getExag:()=>2,initialHeight:3});
+  const restore=stubFetch(singleTripManifest(),{'e39.bin':makeRouteBuffer([[0,0,20],[8000,0,10]])});
+  try {
+    await sys.load();
+    sys.teleport('from');
+    assert.equal(camera.position.z,43);
+    hit={z:30};
+    sys.update(0);
+    assert.equal(camera.position.z,63);
+    assert.equal(ahead.x,2400);
+    sys.teleport('to');
+    assert.equal(ahead.x,5600);
+    sys.startDrive('from');
+    hit={z:0};
+    sys.update(1);
+    assert.equal(camera.position.z,3);
+  } finally { restore(); }
+});
+
 test('stop re-enables controls and returns to idle', async () => {
   const { camera, controls, canvas } = makeStubs();
   const sys = createRoadTripSystem({ camera, controls, canvas, getExag: () => 1.0 });

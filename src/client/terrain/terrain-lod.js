@@ -19,6 +19,7 @@ export function createTerrainLodRenderer({
   frustum,
   getTile,
   meshPool,
+  roadTerrain,
   getExag,
   getSsePx,
   initialSeg,
@@ -97,11 +98,16 @@ export function createTerrainLodRenderer({
     if (!inFrustum(b)) return;
     const screenPx = projectedSizePx(b);
     const sse = screenPx / SEG;
-    if (z < MAX_Z && sse > SSE_PX) {
+    if (z < MAX_Z && (sse > SSE_PX || roadTerrain?.refine(z,x,y))) {
       visit(z+1, x*2,   y*2);
       visit(z+1, x*2+1, y*2);
       visit(z+1, x*2,   y*2+1);
       visit(z+1, x*2+1, y*2+1);
+      return;
+    }
+    const detail = z === MAX_Z && roadTerrain?.geometry(x,y);
+    if (detail) {
+      drawTile(z, x, y, b, z, x, y, null, detail);
       return;
     }
     let tz = z, tx = x, ty = y;
@@ -118,11 +124,16 @@ export function createTerrainLodRenderer({
    * Binds one selected tile to a pooled mesh and mutates its shared uniforms in place for this draw.
    * Ancestor texture fallback adjusts UV scale and offset so missing child tiles still sample the correct subregion.
    */
-  function drawTile(z, x, y, b, tz, tx, ty, tex) {
+  function drawTile(z, x, y, b, tz, tx, ty, tex, detail = null) {
     const m = meshPool.acquire();
     m.position.set((b.xmin + b.xmax) / 2, (b.ymin + b.ymax) / 2, 0);
     m.scale.set(b.size, b.size, 1);
     const u = m.material.uniforms;
+    u.uDetailed.value = Boolean(detail);
+    if (detail) {
+      m.geometry = detail;
+      if (m.userData.edgeLine) m.userData.edgeLine.geometry = detail.userData.edge;
+    }
     u.uHeight.value = tex;
     u.uOriginXY.value.set(b.xmin, b.ymin);
     u.uTileSize.value = b.size;
@@ -153,6 +164,7 @@ export function createTerrainLodRenderer({
    */
   function visitRoot() {
     EXAG = getExag();
+    roadTerrain?.update(camera.position,EXAG);
     SSE_PX = getSsePx();
     drawn = 0;
     visit(0, 0, 0);

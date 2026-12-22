@@ -182,17 +182,73 @@ uv run --with numpy --with rasterio --with requests --with shapely python <scrip
 The rendering code in this repository is otherwise free to copy and
 adapt. See `SPEC.md` for the full visual / aesthetic specification.
 
+## Detailed road terrain in the main viewer
+
+`serve.py` advertises a local `road-tiles/index.json` when available. The
+viewer starts with the regular terrain and requests the road index only
+after descending into range. Near the camera, detailed tiles replace the
+grid. One worker loads and indexes one tile at a time. At most six tiles
+stay active, including a lookahead point 2.4 km along the current drive.
+Missing tiles fall back to the original shaded grid and road overlay.
+For static hosting, include the generated folder and set `roadIndex` in
+`tiles/meta.json` to `"road-tiles/index.json"`.
+
+The cache is local and regenerated offline. Run `python reconstitute.py`
+first if the elevation raster is missing. The builder uses the original
+OSM ways in `osm_raw.json` to distinguish bridges and tunnels. If that
+cache is missing, the following command fetches it from Overpass without
+rewriting `osm.bin`.
+
+```bash
+uv run --with numpy --with rasterio --with requests --with pyproj python -c "import osm_fetch; osm_fetch.fetch()"
+```
+
+For a smaller build covering both trips, run
+
+```bash
+uv run --with numpy --with rasterio --with "shapely>=2.1" --with scipy --with triangle --with pyproj python road_tiles.py --routes
+npm run test:roads
+```
+
+Omit `--routes` to generate the region. Use `--tile 21 35` for a single
+test tile. Use `--resume` only for an interrupted run with identical data
+and builder code. The builder uses raster windows and a single process.
+Tile writes are atomic. Reload the page after the index is published.
+Start a fresh `serve.py` process when upgrading from an older version.
+
+Each RDT1 tile contains a little-endian header (magic, uint32 vertex and
+triangle counts), tile-local float32 XYZ vertices, uint32 triangle indices
+and one material byte per face. Values 1–5 identify ground roads, 6–10
+bridges and 11–15 tunnels. Bit 4 marks the span followed by a saved trip.
+The roadbed follows a smoothed longitudinal profile. Centreline, cross
+sections, road edges and asymmetric cut and fill banks constrain the
+triangulation. The saved driving line takes priority at map discrepancies.
+Span floors are independent surfaces. Bridge structures and tunnel interiors
+are outside the scope of these meshes.
+
+Road Trip interpolates the finished triangles. Buildings, trees and canopy
+use the ground below any bridges, with elevation updates spread across
+frames. The route audit samples left, centre and right every metre at
+native elevation scale. It fails on missing pavement, more than 5 cm of
+height variation across 4 m, or a centreline rise or fall above 10% plus
+rounding tolerance. It checks adjoining tile edges for height differences
+above 5 cm. It also reports a wider diagnostic using nominal road
+widths, which can overlap at junctions and divided roads. Run
+`node tests-js/road-audit.mjs --verbose` to list exceptions by distance
+from the start of each route. The optional
+`node --test tests-js/road-render.test.mjs` uses Playwright to render a
+single Fv450 tile at 96 × 96 pixels.
+
 ## TIN wireframe viewer (experimental)
 
 A second, experimental front-end (`tin.html`) renders the terrain as a
-**non-regular triangulated irregular network (TIN)** instead of the regular
-grid used by `viewer.html`. Unlike the regular-grid mesh, a TIN can bend its
+**triangulated irregular network (TIN)** at every level of detail.
+A TIN can bend its
 triangle edges to match real features, which buys three things:
 
-- **Geometrically flat roads.** Every triangle inside a road's corridor
-  (class half-width × 1.1) shares the same smoothed longitudinal profile, so
-  the road is flat *across* its width by construction, not by shading trick —
-  cross-sections hold to within 0.05 m even on steep sidehill stretches.
+- **Road corridors.** Road elevations follow smoothed profiles. Junctions,
+  water crossings and coarser levels can produce local variation. The
+  main viewer's RDT1 route audit applies only to the detailed road cache.
 - **Carved water.** Lake shorelines are constraint edges (crisp, no sawtooth
   boundary). Rivers and streams are carved channels: the water surface sits
   below the surrounding bank, with explicit bank bands on both sides.

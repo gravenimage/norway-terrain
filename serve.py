@@ -43,8 +43,11 @@ class ViewerHandler(http.server.SimpleHTTPRequestHandler):
 
     def end_headers(self):
         index = self.forest_index
-        if index and getattr(self, "path", "").split("?", 1)[0] == "/tiles/meta.json":
-            self.send_header("X-Forest-Index", index)
+        if getattr(self, "path", "").split("?", 1)[0] == "/tiles/meta.json":
+            if index:
+                self.send_header("X-Forest-Index", index)
+            if (ROOT / "road-tiles/index.json").is_file():
+                self.send_header("X-Road-Index", "road-tiles/index.json")
         super().end_headers()
 
 

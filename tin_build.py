@@ -1260,6 +1260,34 @@ def classify_materials_bulk(lctx: LevelContext, cxs: np.ndarray, cys: np.ndarray
 _BORDER_TOL = 1e-6
 
 
+def split_road_water_vertices(tris, mat, road_z, border):
+    """Separate road and channel levels at shared corners of an indexed TIN.
+
+    Retain the original carved vertices for water. Close the exposed sides
+    of the raised pavement with bank faces along its boundary. Border heights
+    remain governed by the common neighbouring-tile rule.
+    """
+    road = (mat >= MAT_ROAD_BASE) & (mat < MAT_ROAD_BANK)
+    water = np.isin(mat, [MAT_WATER_RIVER, MAT_WATER_STREAM, MAT_SEA, MAT_WATER_LAKE])
+    shared = np.intersect1d(tris[road], tris[water])
+    shared = shared[~border[shared] & np.isfinite(road_z[shared])]
+    if not len(shared):
+        return tris, mat, shared
+    remap = np.arange(len(road_z))
+    remap[shared] = len(road_z) + np.arange(len(shared))
+    surface = tris[road]
+    touched = surface[(remap[surface] != surface).any(axis=1)]
+    edges = np.concatenate([touched[:, [0,1]], touched[:, [1,2]], touched[:, [2,0]]])
+    _, first, counts = np.unique(np.sort(edges, axis=1), axis=0, return_index=True, return_counts=True)
+    a,b = edges[first[counts==1]].T
+    u,v = remap[a],remap[b]
+    walls = np.vstack([np.column_stack([u,a,v])[u!=a], np.column_stack([v,a,b])[v!=b]])
+    faces = tris.copy()
+    faces[road] = remap[surface]
+    return (np.vstack([faces,walls]), np.r_[mat,np.full(len(walls), MAT_ROAD_BANK, dtype=mat.dtype)],
+            shared)
+
+
 def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
                 *, verbose: bool = False) -> Optional[bytes]:
     x0, y0, x1, y1, size = tile_bounds_py(z, x, y)
@@ -1751,6 +1779,12 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
 
     # --- h) skirts ---
     border_verts_idx = np.where(on_border)[0]
+    tris, mat, shared = split_road_water_vertices(tris, mat, z_road_all, on_border)
+    if len(shared):
+        out_verts = np.vstack([out_verts, out_verts[shared]])
+        z_final = np.r_[z_final, z_road_all[shared]]
+        vflags = np.r_[vflags, vflags[shared]]
+        n = len(out_verts)
 
     def perim_t(i):
         px, py = out_verts[i]

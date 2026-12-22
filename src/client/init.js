@@ -30,6 +30,7 @@ import { createTerrainMeshPool } from './terrain/terrain-mesh-pool.js';
 import { makeTileEdgeGeometry } from './terrain/tile-edge-geometry.js';
 import { createFrustumCuller } from './rendering/frustum-culler.js';
 import { createTerrainLodRenderer } from './terrain/terrain-lod.js';
+import { createRoadTerrain } from './terrain/road-terrain.js';
 import { startRenderLoop } from './rendering/render-loop.js';
 import {
   createBuildingMaterial,
@@ -169,6 +170,10 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   // the multi-second forest generation pass.
   let scheduleFrame;
   const invalidate = () => scheduleFrame?.();
+  const roadTerrain = createRoadTerrain({
+    THREE, meta, invalidate, indexPath: metaResp.headers.get('X-Road-Index') || meta.roadIndex,
+  });
+  window.__viewer.roadTerrain = roadTerrain;
   const progressTracker = createProgressTracker({ onChange: invalidate });
 
   
@@ -195,6 +200,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   };
   const buildingMaterial = createBuildingMaterial(buildingUniforms);
   const buildingSystem = createBuildingSystem({
+    roadTerrain,
     camera,
     invalidate,
     THREE,
@@ -279,6 +285,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
     ...aliasRoadUniforms(roadUniforms),
   };
   const forestSystem = createForestSystem({
+    roadTerrain,
     indexUrl: metaResp.headers.get('X-Forest-Index'),
     THREE,
     treesGroup,
@@ -323,6 +330,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   function makeMaterial(){
     return createTerrainMaterial({
         uHeight:   { value: null },
+        uDetailed: { value: false },
         uOriginXY: { value: new THREE.Vector2() },
         uTileSize: { value: 1 },
         uExag:     { value: 1.4 },
@@ -460,6 +468,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   
   const culler = createFrustumCuller(THREE);
   const terrainLod = createTerrainLodRenderer({
+    roadTerrain,
     THREE, meta, centerX: CENTER_X, centerY: CENTER_Y, camera, renderer,
     frustum: culler.frustum,
     getTile: tileCache.getTile,
@@ -623,6 +632,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   // Road-trip mode (E39 rail-guided camera). Constructed late so it can capture the latest
   // controls reference and the live exag getter; load() is fire-and-forget like other systems.
   const roadTripSystem = createRoadTripSystem({
+    roadTerrain,
     THREE,
     camera,
     controls,

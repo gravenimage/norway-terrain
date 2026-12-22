@@ -15,6 +15,7 @@ export const vertexShader = String.raw`
 #include <common>
 #include <logdepthbuf_pars_vertex>
 uniform sampler2D uHeight;
+uniform bool uDetailed;
 uniform vec2 uOriginXY;
 uniform float uTileSize;
 uniform float uExag;
@@ -24,8 +25,8 @@ float decode(vec3 c){ return -10000.0 + (c.r*255.0*65536.0 + c.g*255.0*256.0 + c
 void main(){
   vec2 sUv = uUVOffset + uv * uUVScale;
   vec2 tuv = vec2(sUv.x, 1.0 - sUv.y);
-  float h = max(decode(texture2D(uHeight, tuv).rgb), 0.0) * uExag;
-  vec2 wxy = uOriginXY + uv * uTileSize;
+  float h = max(uDetailed ? position.z : decode(texture2D(uHeight, tuv).rgb), 0.0) * uExag;
+  vec2 wxy = uOriginXY + (uDetailed ? position.xy : uv * uTileSize);
   // Tiny upward bias keeps the outline above the terrain surface even without polygon offset.
   gl_Position = projectionMatrix * viewMatrix * vec4(wxy, h + 0.5, 1.0);
   #include <logdepthbuf_vertex>

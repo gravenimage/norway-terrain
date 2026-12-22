@@ -29,7 +29,7 @@ import {
  * The factory preserves the required extensions and polygonOffset settings while binding caller-owned uniforms.
  */
 export function createTerrainMaterial(uniforms) {
-  return new THREE.ShaderMaterial({
+  const material = new THREE.ShaderMaterial({
     polygonOffset: true,
     polygonOffsetFactor: 1,
     polygonOffsetUnits: 1,
@@ -38,6 +38,8 @@ export function createTerrainMaterial(uniforms) {
     fragmentShader: terrainFragmentShader,
     extensions: { derivatives: true },
   });
+  material.defaultAttributeValues = { ...material.defaultAttributeValues, aRoadKind: [0] };
+  return material;
 }
 
 /**

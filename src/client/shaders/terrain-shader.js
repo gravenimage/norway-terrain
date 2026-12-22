@@ -10,6 +10,9 @@ export const vertexShader = String.raw`
 #include <common>
 #include <logdepthbuf_pars_vertex>
 uniform sampler2D uHeight;
+uniform bool uDetailed;
+attribute float aRoadKind;
+varying float vRoadKind;
 uniform vec2 uOriginXY;
 uniform float uTileSize;
 uniform float uExag;
@@ -20,12 +23,13 @@ varying vec2 vUv;
 varying float vH;
 float decode(vec3 c){ return -10000.0 + (c.r*255.0*65536.0 + c.g*255.0*256.0 + c.b*255.0)*0.1; }
 void main(){
-  vUv = uv;
-  vec2 sUv = uUVOffset + uv * uUVScale;
+  vRoadKind = uDetailed ? aRoadKind : 0.0;
+  vUv = uDetailed ? position.xy / uTileSize : uv;
+  vec2 sUv = uUVOffset + vUv * uUVScale;
   vec2 tuv = vec2(sUv.x, 1.0 - sUv.y);
-  float h = decode(texture2D(uHeight, tuv).rgb);
+  float h = uDetailed ? position.z : decode(texture2D(uHeight, tuv).rgb);
   h = max(h, 0.0) * uExag;
-  vec2 wxy = uOriginXY + uv * uTileSize;
+  vec2 wxy = uOriginXY + (uDetailed ? position.xy : uv * uTileSize);
   vWorld = vec3(wxy, h);
   vH = h;
   gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
@@ -39,6 +43,8 @@ void main(){
  */
 export const fragmentShader = String.raw`
 precision highp float;
+uniform bool uDetailed;
+varying float vRoadKind;
 #include <common>
 #include <logdepthbuf_pars_fragment>
 uniform sampler2D uHeight;
@@ -128,19 +134,25 @@ vec3 ramp(float zReal){
 }
 void main(){
   #include <logdepthbuf_fragment>
-  // identify the current quad cell of the geometry tessellation
-  vec2 q  = floor(vUv * uSeg) / uSeg;
-  float d = 1.0 / uSeg;
-  // sample heights at the 4 corners of the quad
-  float h00 = sampleH(q);
-  float h10 = sampleH(q + vec2(d, 0.0));
-  float h01 = sampleH(q + vec2(0.0, d));
-  float h11 = sampleH(q + vec2(d, d));
-  float havg = 0.25 * (h00 + h10 + h01 + h11);
-  float dxM = d * uTileSize;
-  vec3 n1 = normalize(cross(vec3(dxM, 0.0, h10 - h00), vec3(0.0, dxM, h01 - h00)));
-  vec3 n2 = normalize(cross(vec3(0.0, dxM, h11 - h10), vec3(-dxM, 0.0, h01 - h10)));
-  vec3 N  = normalize(n1 + n2);
+  vec3 N;
+  float havg;
+  if (uDetailed) {
+    N = normalize(cross(dFdx(vWorld),dFdy(vWorld)));
+    havg = vH;
+  } else {
+    // Average the two normals of the regular terrain quad.
+    vec2 q = floor(vUv * uSeg) / uSeg;
+    float d = 1.0 / uSeg;
+    float h00 = sampleH(q);
+    float h10 = sampleH(q + vec2(d, 0.0));
+    float h01 = sampleH(q + vec2(0.0, d));
+    float h11 = sampleH(q + vec2(d, d));
+    havg = 0.25 * (h00 + h10 + h01 + h11);
+    float dxM = d * uTileSize;
+    vec3 n1 = normalize(cross(vec3(dxM, 0.0, h10 - h00), vec3(0.0, dxM, h01 - h00)));
+    vec3 n2 = normalize(cross(vec3(0.0, dxM, h11 - h10), vec3(-dxM, 0.0, h01 - h10)));
+    N = normalize(n1 + n2);
+  }
   float diff = clamp(dot(N, normalize(uSun)), 0.0, 1.0);
 
   float zReal = havg / max(uExag, 0.001);
@@ -177,7 +189,7 @@ void main(){
   // --- contour lines (procedural iso-lines on the height field) ---
   if (uContourShow > 0.5) {
     float interval = max(uContourInterval, 0.001);
-    float zReal = sampleH(vUv) / max(uExag, 0.001);
+    float zReal = (uDetailed ? vH : sampleH(vUv)) / max(uExag, 0.001);
     float f = zReal / interval;
     float w = max(fwidth(f), 1e-5);
     float dist = abs(fract(f + 0.5) - 0.5);
@@ -197,13 +209,17 @@ void main(){
     col = mix(col, lineCol, a);
   }
   // --- roads (shader overlay; spatial-grid lookup of nearest OSM segment) ---
-  if (uRoadShow > 0.5 && uRoadReady > 0.5) {
+  if (uDetailed && vRoadKind > 5.5 && uRoadShow < 0.5) discard;
+  if (uRoadShow > 0.5 && (uDetailed ? vRoadKind > 0.5 : uRoadReady > 0.5)) {
     vec2 p = vWorld.xy;
     vec2 cf = (p - uRoadOrigin) / uRoadCell;
     vec2 cellF = floor(cf);
     float minDist = 1e9;
     float minClsF = -1.0;
-    for (int dy = -1; dy <= 1; dy++) {
+    if (uDetailed) {
+      minClsF = mod(floor(vRoadKind+0.5)-1.0,5.0);
+      minDist = 0.0;
+    } else for (int dy = -1; dy <= 1; dy++) {
       for (int dx = -1; dx <= 1; dx++) {
         vec2 c = cellF + vec2(float(dx), float(dy));
         if (c.x < 0.0 || c.y < 0.0 || c.x >= uRoadGridDims.x || c.y >= uRoadGridDims.y) continue;

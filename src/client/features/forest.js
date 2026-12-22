@@ -29,7 +29,7 @@ const NULL_PROGRESS = {
  * mis-wired the composition root; we throw a clear error instead of letting
  * a deeper undefined-access trip first.
  */
-export function createForestSystem({ indexUrl, invalidate = () => {}, THREE, treesGroup, canopyGroup, treeUniforms, canopyUniforms, elevationMax = 14835, obstacles = createNullObstacles(), progress = NULL_PROGRESS }) {
+export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {}, THREE, treesGroup, canopyGroup, treeUniforms, canopyUniforms, elevationMax = 14835, obstacles = createNullObstacles(), progress = NULL_PROGRESS }) {
   if (!THREE) throw new Error('createForestSystem: THREE is required');
   if (!treesGroup) throw new Error('createForestSystem: treesGroup is required');
   if (!canopyGroup) throw new Error('createForestSystem: canopyGroup is required');
@@ -301,6 +301,7 @@ export function createForestSystem({ indexUrl, invalidate = () => {}, THREE, tre
         const horizontal = Math.hypot(camera.position.x-c.cx, camera.position.y-c.cy);
         c.mesh.visible = camera.position.z < elevationMax * exag + canopyLodHi + c.maxH &&
           horizontal - c.radius < canopyLodHi && frustum.intersectsSphere(cellSphere);
+        if (c.mesh.visible) roadTerrain?.drape(c);
       }
       const now = performance.now();
       for (const { cells } of canopy.values()) {
@@ -312,6 +313,7 @@ export function createForestSystem({ indexUrl, invalidate = () => {}, THREE, tre
           const dist = camera.position.distanceTo(cellCenter);
           c.mesh.visible = dist - cellSphere.radius < canopyRange && frustum.intersectsSphere(cellSphere);
           if (!c.mesh.visible) continue;
+          roadTerrain?.drape(c,'position');
           // Canopy bins use absolute UTM boundaries, tree bins are relative to world centre.
           // Retain near cover until every overlapping requested tree cell has arrived.
           let ready = initialized;

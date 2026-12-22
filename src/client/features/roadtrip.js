@@ -110,6 +110,7 @@ export function createRoadTripSystem({
   camera,
   controls,
   canvas,
+  roadTerrain,
   getExag = () => 1.0,
   initialHeight = 75,
   initialSpeedKmh = 70,
@@ -123,6 +124,8 @@ export function createRoadTripSystem({
   let progress = 0;
   let direction = 1;           // +1 = toward "to" (s increasing), -1 = toward "from"
   let height = initialHeight;
+  let parked = null;
+  const originalNear = camera.near;
   let speedKmh = initialSpeedKmh;
   let dragYaw = 0;
   let dragPitch = 0;
@@ -211,8 +214,17 @@ export function createRoadTripSystem({
     if (!route) return;
     const s = sampleRoute(route.floats, route.nPts, progress);
     const exag = getExag();
-    const baseZ = s.z * exag;
+    const hit = roadTerrain?.sample(s.x,s.y,true);
+    const baseZ = (hit?.z ?? s.z) * exag;
+    roadTerrain?.prefetch(sampleRoute(route.floats,route.nPts,progress+direction*2400));
     camera.position.set(s.x, s.y, baseZ + height);
+    if (originalNear !== undefined) {
+      const near = Math.min(originalNear,Math.max(.25,height*.1));
+      if (camera.near !== near) {
+        camera.near = near;
+        camera.updateProjectionMatrix();
+      }
+    }
 
     const tangentAngle = Math.atan2(s.fwdY, s.fwdX);
     const targetHeadingYaw = direction > 0 ? tangentAngle : tangentAngle + Math.PI;
@@ -236,6 +248,17 @@ export function createRoadTripSystem({
     if (controls && controls.target) {
       controls.target.set(tx, ty, tz);
     }
+    if (mode !== 'driving') park();
+  }
+
+  function park() {
+    controls?.update?.();
+    // MapControls may alter the pose to respect its polar-angle limit.
+    // Keep that offset while the first terrain tile arrives.
+    const s = sampleRoute(route.floats,route.nPts,progress);
+    const ground = roadTerrain?.sample(s.x,s.y,true);
+    const {x,y,z} = camera.position;
+    parked = {x,y,z,s,base:(ground?.z ?? s.z)*getExag()};
   }
 
   /** Returns the cumulative-distance value of the given endpoint on the active route. */
@@ -251,6 +274,7 @@ export function createRoadTripSystem({
    * surface stays narrow.
    */
   function adoptRouteFromBuffer(ab) {
+    parked = null;
     const parsed = parseRouteBuffer(ab);
     route = {
       floats: parsed.floats,
@@ -365,7 +389,7 @@ export function createRoadTripSystem({
       smoothedHeadingYaw = null;
       const wasMode = mode;
       mode = 'driving'; applyCamera(0); mode = wasMode;
-      if (mode === 'idle' && controls) controls.update?.();
+      if (mode === 'idle') park();
       notify();
     },
 
@@ -385,6 +409,7 @@ export function createRoadTripSystem({
         controls.enabled = false;
       }
       mode = 'driving';
+      parked = null;
       dragYaw = 0; dragPitch = 0; dragYawVel = 0; dragPitchVel = 0;
       notify();
     },
@@ -394,8 +419,8 @@ export function createRoadTripSystem({
       mode = 'idle';
       if (controls) {
         controls.enabled = true;
-        controls.update?.();
       }
+      park();
       controlsTargetRestore = null;
       notify();
     },
@@ -404,11 +429,41 @@ export function createRoadTripSystem({
     setSpeed(kmh) { speedKmh = Math.max(1, kmh); notify(); },
 
     update(dt) {
-      if (mode !== 'driving' || !route) return;
+      if (!route) return;
+      if (mode !== 'driving') {
+        // A parked teleport may precede its mesh. Apply the correction
+        // only while the user has left the camera at the destination.
+        if (parked) {
+          const {x,y,z,s,base} = parked;
+          const p = camera.position;
+          if (Math.hypot(p.x-x,p.y-y,p.z-z) > .01) {
+            parked=null;
+            if (camera.near!==originalNear) {
+              camera.near=originalNear;
+              camera.updateProjectionMatrix();
+            }
+          } else {
+            const hit = roadTerrain?.sample(s.x,s.y,true);
+            const next = (hit?.z ?? s.z)*getExag();
+            p.z += next-base;
+            if (controls?.target) controls.target.z += next-base;
+            parked.z=p.z;
+            parked.base=next;
+          }
+        }
+        return;
+      }
       const ds = (speedKmh / 3.6) * dt * direction;
       progress += ds;
-      if (progress <= 0) { progress = 0; mode = 'idle'; if (controls) { controls.enabled = true; controls.update?.(); } notify(); return; }
-      if (progress >= route.totalLen) { progress = route.totalLen; mode = 'idle'; if (controls) { controls.enabled = true; controls.update?.(); } notify(); return; }
+      if (progress <= 0 || progress >= route.totalLen) {
+        progress = Math.max(0,Math.min(route.totalLen,progress));
+        applyCamera(dt);
+        mode = 'idle';
+        if (controls) controls.enabled = true;
+        park();
+        notify();
+        return;
+      }
       if (!dragging) {
         const decay = Math.exp(-YAW_DECAY * dt);
         const pdecay = Math.exp(-PITCH_DECAY * dt);

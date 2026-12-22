@@ -72,7 +72,13 @@ export function createTerrainMeshPool({
    * Outlines stay parented to the mesh so they are removed and re-added in lockstep.
    */
   function recycleAll() {
-    for (const m of meshUsed) { scene.remove(m); meshPool.push(m); }
+    for (const m of meshUsed) {
+      scene.remove(m);
+      // Idle pool entries must not retain evicted road tile buffers.
+      m.geometry = plane;
+      if (m.userData.edgeLine && perimeter) m.userData.edgeLine.geometry = perimeter;
+      meshPool.push(m);
+    }
     meshUsed.length = 0;
   }
 

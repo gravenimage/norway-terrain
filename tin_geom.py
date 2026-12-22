@@ -166,7 +166,7 @@ def junction_nodes(ways: Sequence[dict]) -> dict[tuple[int, int], list[tuple[int
     return result
 
 
-def solve_road_profiles(ways: Sequence[dict], dem_sampler: DemSampler) -> list[np.ndarray]:
+def solve_road_profiles(ways: Sequence[dict], dem_sampler: DemSampler | None) -> list[np.ndarray]:
     """Deterministic two-pass road elevation solve.
 
     1. Per way: smooth raw DEM samples with `smooth_elevations`.
@@ -182,10 +182,16 @@ def solve_road_profiles(ways: Sequence[dict], dem_sampler: DemSampler) -> list[n
     """
     z1_list: list[np.ndarray] = []
     dist_list: list[np.ndarray] = []
+    samples = []
     for way in ways:
         pts = np.asarray(way["pts"], dtype=np.float64)
         dist = _cumulative_dist(pts)
-        z0 = np.asarray(dem_sampler(pts[:, 0], pts[:, 1]), dtype=np.float64)
+        # Windowed builds pre-sample all stations in spatial order.
+        z0 = np.asarray(way["samples"] if "samples" in way else
+                        dem_sampler(pts[:, 0], pts[:, 1]), dtype=np.float64)
+        if way.get("bridge") or way.get("tunnel"):
+            z0 = np.interp(dist, [0, dist[-1]], [z0[0], z0[-1]])
+        samples.append(z0)
         z1 = smooth_elevations(dist, z0)
         z1_list.append(z1)
         dist_list.append(dist)
@@ -203,10 +209,8 @@ def solve_road_profiles(ways: Sequence[dict], dem_sampler: DemSampler) -> list[n
             way_pins[wi][pidx] = z_node
 
     results: list[np.ndarray] = []
-    for wi, way in enumerate(ways):
-        pts = np.asarray(way["pts"], dtype=np.float64)
-        dist = dist_list[wi]
-        z0 = np.asarray(dem_sampler(pts[:, 0], pts[:, 1]), dtype=np.float64)
+    for wi, dist in enumerate(dist_list):
+        z0 = samples[wi]
         pinned = way_pins[wi] if way_pins[wi] else None
         z2 = smooth_elevations(dist, z0, pinned=pinned)
         results.append(z2)
