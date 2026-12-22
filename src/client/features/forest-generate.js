@@ -54,6 +54,8 @@ function jh(a, b) {
  */
 export function generateForestBins({
   forestBuffer,
+  parsed = parseForestBuffer(forestBuffer),
+  cellKey,
   obstacleState,
   onBin,
   onProgress = () => {},
@@ -61,8 +63,9 @@ export function generateForestBins({
   QUAD_M = 48.0,
   BASE_SINK = 1.2,
 } = {}) {
-  const { n, records, bins } = parseForestBuffer(forestBuffer);
-  const binEntries = Array.from(bins.values());
+  const { n, records, bins, ids } = parsed;
+  const nx = Math.ceil(Math.sqrt(K_TREES));
+  const binEntries = cellKey == null ? Array.from(bins.values()) : [bins.get(cellKey) || []];
   const totalBins = binEntries.length;
   let totalCells = 0;
   let totalInstances = 0;
@@ -84,6 +87,7 @@ export function generateForestBins({
     let wi = 0;
     for (let k = 0; k < m; k++) {
       const seedIdx = idxArr[k];
+      const jitterId = ids ? ids[seedIdx] : seedIdx;
       const cx0 = records.cx[seedIdx];
       const cy0 = records.cy[seedIdx];
       const bz0 = records.bz[seedIdx];
@@ -101,22 +105,20 @@ export function generateForestBins({
       const seedCouldBlock = couldBeBlocked(obstacleState, cx0, cy0);
       isBlockedCalls += 1;
       if (!seedCouldBlock) seedsSkippedByPrecheck += 1;
+      const theta = jh(jitterId, 9991) * Math.PI;
+      const ct = Math.cos(theta), st = Math.sin(theta);
+      const offU = jh(jitterId, 9992) * 0.45;
+      const offV = jh(jitterId, 9993) * 0.45;
       for (let s = 0; s < K_TREES; s++) {
-        const sub = K_TREES;
-        const nx = Math.ceil(Math.sqrt(sub));
         const sx = s % nx, sy = (s / nx) | 0;
         const baseU = (sx + 0.5) / nx - 0.5;
         const baseV = (sy + 0.5) / nx - 0.5;
-        const ru = jh(seedIdx, s * 2 + 1) * (0.5 / nx) * 0.95;
-        const rv = jh(seedIdx, s * 2 + 2) * (0.5 / nx) * 0.95;
+        const ru = jh(jitterId, s * 2 + 1) * (0.5 / nx) * 0.95;
+        const rv = jh(jitterId, s * 2 + 2) * (0.5 / nx) * 0.95;
         const u = baseU + ru;
         const v = baseV + rv;
-        const theta = jh(seedIdx, 9991) * Math.PI;
-        const ct = Math.cos(theta), st = Math.sin(theta);
         const u2 =  ct * u - st * v;
         const v2 =  st * u + ct * v;
-        const offU = jh(seedIdx, 9992) * 0.45;
-        const offV = jh(seedIdx, 9993) * 0.45;
         const cx = cx0 + (u2 + offU) * QUAD_M;
         const cy = cy0 + (v2 + offV) * QUAD_M;
         if (seedCouldBlock) {
@@ -129,8 +131,8 @@ export function generateForestBins({
                  + (d10 *      fu  * (1 - fv))
                  + (d01 * (1 - fu) *      fv )
                  + (d11 *      fu  *      fv );
-        const rh1 = jh(seedIdx, 100 + s);
-        const rh3 = jh(seedIdx, 300 + s);
+        const rh1 = jh(jitterId, 100 + s);
+        const rh3 = jh(jitterId, 300 + s);
         const sjF = sj / 255.0 + rh1 * 0.20;
         const rJit = 0.80 + Math.max(0, Math.min(1, sjF)) * 0.35;
         const hJit = 0.85 + Math.max(0, Math.min(1, sjF)) * 0.25;
@@ -142,10 +144,10 @@ export function generateForestBins({
         iSize[wi*2+0] = radius;
         iSize[wi*2+1] = height;
         iRot[wi] = (cj / 255.0 + rh3 * 0.5) * Math.PI * 2.0;
-        const jLum = jh(seedIdx, 401 + s) * 0.05;
-        const jR   = jh(seedIdx, 411 + s) * 0.025;
-        const jG   = jh(seedIdx, 421 + s) * 0.035;
-        const jB   = jh(seedIdx, 431 + s) * 0.025;
+        const jLum = jh(jitterId, 401 + s) * 0.05;
+        const jR   = jh(jitterId, 411 + s) * 0.025;
+        const jG   = jh(jitterId, 421 + s) * 0.035;
+        const jB   = jh(jitterId, 431 + s) * 0.025;
         iCanopyA[wi*3+0] = Math.max(0.04, Math.min(0.5, A[0] + jLum + jR));
         iCanopyA[wi*3+1] = Math.max(0.04, Math.min(0.5, A[1] + jLum + jG));
         iCanopyA[wi*3+2] = Math.max(0.04, Math.min(0.5, A[2] + jLum + jB));

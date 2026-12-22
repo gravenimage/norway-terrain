@@ -33,3 +33,4 @@ playwright-report/
 # regenerate via `uv run ... python tin_build.py --subset byrkjedal --levels 5 6`).
 /tin/
 /footprints.bin
+/.viewer-cache/

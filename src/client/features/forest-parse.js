@@ -28,6 +28,7 @@ export function parseForestBuffer(buffer) {
   const hasCornerDeltas = magic === 'TRE2';
   const n = view.getUint32(4, true);
   const recordBytes = hasCornerDeltas ? FOREST_CONTRACT.tre2RecordBytes : FOREST_CONTRACT.tre1RecordBytes;
+  if (8 + n * recordBytes > buffer.byteLength) throw new Error('Truncated forest records');
   const records = {
     cx: new Float32Array(n),
     cy: new Float32Array(n),

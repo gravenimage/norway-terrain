@@ -38,6 +38,25 @@ That's it. The script will:
 
 Press **Ctrl+C** in the terminal to stop the server.
 
+### What loads at startup
+
+The main viewer serves its pinned Three.js modules locally. On the first run,
+`serve.py` builds about 229 MB of reusable files in `.viewer-cache/` while
+terrain and roads load. It rebuilds them when the original forest or canopy
+files change. The cache can be removed while the server is stopped. A plain
+static server still works but transfers the original regional files.
+
+The overview starts above building and forest visibility range. Zoom in or
+use the Road Trip endpoints to bring those layers into range. The HUD shows
+how many nearby tree cells are ready. The canopy covers the area until
+the detailed trees arrive. A failed layer offers **Retry**. If the forest
+worker cannot run, the canopy stays visible.
+
+The viewer stops drawing frames when the scene settles. Run
+`npm run test:client` and `python -m unittest tests.test_viewer_packs` for
+lightweight checks. The separate `npm run test:stream:browser` exercises
+the full WebGL viewer, including route changes and failed requests.
+
 ### Don't have `uv`?
 
 `uv` is a single-binary install — see <https://docs.astral.sh/uv/getting-started/installation/>.

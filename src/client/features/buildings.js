@@ -1,3 +1,7 @@
+import { prepareLayer } from '../services/prepare-layer.js';
+import { buildBuildingGrid } from '../services/placement-obstacles.js';
+import { readAsset } from '../core/load.js';
+import { makeBudget, yieldToBrowser } from '../core/yield.js';
 /** @file BLD1 building parser and stateful instanced building scene system. */
 import { assertMagic } from '../core/binary.js';
 import { BUILDING_FADE_BAND_METRES, BUILDING_FADE_FLOOR_FRACTION } from '../core/constants.js';
@@ -45,6 +49,7 @@ export function parseBuildingsBuffer(buffer) {
   const view = new DataView(buffer);
   assertMagic(view, BUILDING_CONTRACT.magic);
   const n = view.getUint32(4, true);
+  if (8 + n * BUILDING_CONTRACT.recordBytes > buffer.byteLength) throw new Error('Truncated buildings');
   const records = {
     cx: new Float32Array(n),
     cy: new Float32Array(n),
@@ -91,7 +96,7 @@ export function parseBuildingsBuffer(buffer) {
  * mutated in place, load() is fire-and-forget, and visibility is combined with
  * amenities elsewhere through the shared showBld toggle.
  */
-export function createBuildingSystem({ THREE, scene, buildingsGroup, buildingUniforms, buildingMaterial, elevationMax = 14835, obstacles = null }) {
+export function createBuildingSystem({ camera, invalidate = () => {}, THREE, scene, buildingsGroup, buildingUniforms, buildingMaterial, elevationMax = 14835, obstacles = null }) {
   void scene;
   const buildingCells = [];
   const cellSphere = THREE.Sphere ? new THREE.Sphere() : null;
@@ -104,81 +109,84 @@ export function createBuildingSystem({ THREE, scene, buildingsGroup, buildingUni
      * to buildingsGroup, and records cell bounds for range/frustum culling.
      */
     async load() {
-      try {
-        const [{ makeHouseGeometry }, ab] = await Promise.all([
-          import('./geometry-builders.js'),
-          (await fetch('buildings.bin')).arrayBuffer(),
-        ]);
-        const { n, records, bins } = parseBuildingsBuffer(ab);
-        if (obstacles && typeof obstacles.setBuildings === 'function') {
-          // Publish parsed building footprints to the placement obstacle service so tree generation
-          // can avoid roofs. Called before mesh construction so trees never need to wait on three.js
-          // work that is unrelated to their decision-making.
-          obstacles.setBuildings({ records, n });
-        }
-        const houseGeom = makeHouseGeometry();
-        let totalCells = 0;
-        for (const [, idxArr] of bins){
-          const m = idxArr.length;
-          if (!m) continue;
-          const iPos = new Float32Array(m * 3);
-          const iSize = new Float32Array(m * 3);
-          const iRot = new Float32Array(m);
-          const iWallColor = new Float32Array(m * 3);
-          const iRoofColor = new Float32Array(m * 3);
-          const iRoofH = new Float32Array(m);
-          let bxMin = Infinity, byMin = Infinity, bxMax = -Infinity, byMax = -Infinity;
-          for (let k = 0; k < m; k++){
-            const idx = idxArr[k];
-            const cx = records.cx[idx];
-            const cy = records.cy[idx];
-            const bz = records.bz[idx];
-            const L  = records.length[idx];
-            const W  = records.width[idx];
-            const H  = records.height[idx];
-            const a  = records.angle[idx];
-            const t  = records.type[idx];
-            const rf = records.roof[idx];
-            const ci = records.color[idx];
-            iPos[k*3+0] = cx; iPos[k*3+1] = cy; iPos[k*3+2] = bz;
-            iSize[k*3+0] = L; iSize[k*3+1] = W; iSize[k*3+2] = H;
-            iRot[k] = a;
-            const wc = PAL[ci] || PAL[1];
-            iWallColor[k*3+0] = wc[0]; iWallColor[k*3+1] = wc[1]; iWallColor[k*3+2] = wc[2];
-            const rc = roofFor(t, ci);
-            iRoofColor[k*3+0] = rc[0]; iRoofColor[k*3+1] = rc[1]; iRoofColor[k*3+2] = rc[2];
-            let rh = 0;
-            if (rf === 1) rh = Math.min(0.55 * W, 4.5);
-            else if (rf === 2) rh = Math.min(0.40 * W, 3.5);
-            iRoofH[k] = rh;
-            if (cx < bxMin) bxMin = cx; if (cy < byMin) byMin = cy;
-            if (cx > bxMax) bxMax = cx; if (cy > byMax) byMax = cy;
-          }
-          const cellCx = (bxMin + bxMax) / 2, cellCy = (byMin + byMax) / 2;
-          const radius = Math.hypot(bxMax - cellCx, byMax - cellCy) + 60;
-          const ig = new THREE.InstancedBufferGeometry();
-          ig.setAttribute('position', houseGeom.getAttribute('position'));
-          ig.setAttribute('normal',   houseGeom.getAttribute('normal'));
-          ig.setAttribute('aPart',    houseGeom.getAttribute('aPart'));
-          ig.setAttribute('iPos',       new THREE.InstancedBufferAttribute(iPos, 3));
-          ig.setAttribute('iSize',      new THREE.InstancedBufferAttribute(iSize, 3));
-          ig.setAttribute('iRot',       new THREE.InstancedBufferAttribute(iRot, 1));
-          ig.setAttribute('iWallColor', new THREE.InstancedBufferAttribute(iWallColor, 3));
-          ig.setAttribute('iRoofColor', new THREE.InstancedBufferAttribute(iRoofColor, 3));
-          ig.setAttribute('iRoofH',     new THREE.InstancedBufferAttribute(iRoofH, 1));
-          ig.instanceCount = m;
-          const mesh = new THREE.Mesh(ig, buildingMaterial);
-          mesh.frustumCulled = false;
-          buildingsGroup.add(mesh);
-          buildingCells.push({ mesh, cx: cellCx, cy: cellCy, radius });
-          totalCells++;
-        }
-        document.getElementById('hud').insertAdjacentHTML('beforeend',
-          `<br>buildings: ${n.toLocaleString()} in ${totalCells} cells`);
-      } catch (e) {
-        console.warn('buildings.bin not loaded:', e);
-        if (obstacles && typeof obstacles.markBuildingsEmpty === 'function') obstacles.markBuildingsEmpty();
+      const [{ makeHouseGeometry }, { n, records, bins, grid }] = await Promise.all([
+        import('./geometry-builders.js'),
+        readAsset('buildings.bin').then(ab => prepareLayer('buildings', ab, {}, prepareBuildings)),
+      ]);
+      if (obstacles && typeof obstacles.setBuildings === 'function') {
+        // Publish parsed building footprints to the placement obstacle service so tree generation
+        // can avoid roofs. Called before mesh construction so trees never need to wait on three.js
+        // work that is unrelated to their decision-making.
+        obstacles.setBuildings({ records, n, grid });
       }
+      const houseGeom = makeHouseGeometry();
+      let totalCells = 0;
+      const distance = ids => Math.hypot(records.cx[ids[0]] - camera.position.x, records.cy[ids[0]] - camera.position.y);
+      const ordered = [...bins.values()];
+      if (camera) ordered.sort((a, b) => distance(a) - distance(b));
+      const budget = makeBudget(6);
+      for (const idxArr of ordered){
+        if (budget.exceeded()) {
+          invalidate();
+          await yieldToBrowser();
+          budget.reset();
+        }
+        const m = idxArr.length;
+        if (!m) continue;
+        const iPos = new Float32Array(m * 3);
+        const iSize = new Float32Array(m * 3);
+        const iRot = new Float32Array(m);
+        const iWallColor = new Float32Array(m * 3);
+        const iRoofColor = new Float32Array(m * 3);
+        const iRoofH = new Float32Array(m);
+        let bxMin = Infinity, byMin = Infinity, bxMax = -Infinity, byMax = -Infinity;
+        for (let k = 0; k < m; k++){
+          const idx = idxArr[k];
+          const cx = records.cx[idx];
+          const cy = records.cy[idx];
+          const bz = records.bz[idx];
+          const L  = records.length[idx];
+          const W  = records.width[idx];
+          const H  = records.height[idx];
+          const a  = records.angle[idx];
+          const t  = records.type[idx];
+          const rf = records.roof[idx];
+          const ci = records.color[idx];
+          iPos[k*3+0] = cx; iPos[k*3+1] = cy; iPos[k*3+2] = bz;
+          iSize[k*3+0] = L; iSize[k*3+1] = W; iSize[k*3+2] = H;
+          iRot[k] = a;
+          const wc = PAL[ci] || PAL[1];
+          iWallColor[k*3+0] = wc[0]; iWallColor[k*3+1] = wc[1]; iWallColor[k*3+2] = wc[2];
+          const rc = roofFor(t, ci);
+          iRoofColor[k*3+0] = rc[0]; iRoofColor[k*3+1] = rc[1]; iRoofColor[k*3+2] = rc[2];
+          let rh = 0;
+          if (rf === 1) rh = Math.min(0.55 * W, 4.5);
+          else if (rf === 2) rh = Math.min(0.40 * W, 3.5);
+          iRoofH[k] = rh;
+          if (cx < bxMin) bxMin = cx; if (cy < byMin) byMin = cy;
+          if (cx > bxMax) bxMax = cx; if (cy > byMax) byMax = cy;
+        }
+        const cellCx = (bxMin + bxMax) / 2, cellCy = (byMin + byMax) / 2;
+        const radius = Math.hypot(bxMax - cellCx, byMax - cellCy) + 60;
+        const ig = new THREE.InstancedBufferGeometry();
+        ig.setAttribute('position', houseGeom.getAttribute('position'));
+        ig.setAttribute('normal',   houseGeom.getAttribute('normal'));
+        ig.setAttribute('aPart',    houseGeom.getAttribute('aPart'));
+        ig.setAttribute('iPos',       new THREE.InstancedBufferAttribute(iPos, 3));
+        ig.setAttribute('iSize',      new THREE.InstancedBufferAttribute(iSize, 3));
+        ig.setAttribute('iRot',       new THREE.InstancedBufferAttribute(iRot, 1));
+        ig.setAttribute('iWallColor', new THREE.InstancedBufferAttribute(iWallColor, 3));
+        ig.setAttribute('iRoofColor', new THREE.InstancedBufferAttribute(iRoofColor, 3));
+        ig.setAttribute('iRoofH',     new THREE.InstancedBufferAttribute(iRoofH, 1));
+        ig.instanceCount = m;
+        const mesh = new THREE.Mesh(ig, buildingMaterial);
+        mesh.frustumCulled = false;
+        buildingsGroup.add(mesh);
+        buildingCells.push({ mesh, cx: cellCx, cy: cellCy, radius });
+        totalCells++;
+      }
+      document.getElementById('hud').insertAdjacentHTML('beforeend',
+        `<br>buildings: ${n.toLocaleString()} in ${totalCells} cells`);
     },
     /**
      * Update per-cell mesh visibility using the caller-supplied range threshold,
@@ -222,4 +230,10 @@ export function createBuildingSystem({ THREE, scene, buildingsGroup, buildingUni
       buildingUniforms.uExag.value = value;
     },
   };
+}
+
+export function prepareBuildings(buffer) {
+  const parsed = parseBuildingsBuffer(buffer);
+  for (const [key, ids] of parsed.bins) parsed.bins.set(key, new Uint32Array(ids));
+  return { ...parsed, grid: buildBuildingGrid(parsed.records, parsed.n) };
 }

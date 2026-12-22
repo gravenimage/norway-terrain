@@ -1,3 +1,5 @@
+import { makeBudget, yieldToBrowser } from '../core/yield.js';
+import { readAsset } from '../core/load.js';
 /** @file AMN1 amenities parser and stateful amenity area/prop scene system. */
 import { readMagic } from '../core/binary.js';
 
@@ -265,13 +267,7 @@ export function createAmenitiesSystem({ THREE, scene, amenitiesGroup, amenityAre
      * prop meshes on propsGroup, and appends a HUD summary.
      */
     async load() {
-      let ab;
-      try { ab = await (await fetch('amenities.bin')).arrayBuffer(); }
-      catch (e) { console.warn('amenities.bin not loaded:', e); return; }
-      let parsed;
-      try { parsed = parseAmenitiesBuffer(ab); }
-      catch (e) { console.warn(e.message); return; }
-
+      const parsed = parseAmenitiesBuffer(await readAsset('amenities.bin'));
       const [materials, geometryBuilders, bufferUtils] = await Promise.all([
         import('../rendering/material-factory.js'),
         import('./geometry-builders.js'),
@@ -282,7 +278,12 @@ export function createAmenitiesSystem({ THREE, scene, amenitiesGroup, amenityAre
 
       const { nAreas, areas, points } = parsed;
       const areasByType = new Map();
+      const budget = makeBudget(6);
       for (const area of areas){
+        if (budget.exceeded()) {
+          await yieldToBrowser();
+          budget.reset();
+        }
         const { tid, positions, ring2d } = area;
         const shape = ring2d.map(([x, y]) => new THREE.Vector2(x, y));
         let tris;
@@ -297,6 +298,10 @@ export function createAmenitiesSystem({ THREE, scene, amenitiesGroup, amenityAre
 
       const RENDER_ORDER = [4, 8, 5, 7, 9, 10, 3, 6, 0, 1, 2];
       for (let r = 0; r < RENDER_ORDER.length; r++){
+        if (budget.exceeded()) {
+          await yieldToBrowser();
+          budget.reset();
+        }
         const tid = RENDER_ORDER[r];
         const list = areasByType.get(tid);
         if (!list || !list.length) continue;

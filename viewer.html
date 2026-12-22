@@ -40,6 +40,8 @@
   <details class="panel-body" data-panel-key="hud" open>
     <summary><b>Rogaland</b> · DTM 10 m</summary>
     drawn: <span id="tcount">0</span> · cache <span id="ccount">0</span> · fps <span id="fps">0</span>
+    <div id="building-hint">Zoom in for buildings</div>
+    <div id="forest-status"></div>
   </details>
 </div>
 <div id="help">
@@ -110,8 +112,8 @@
 <script type="importmap">
 {
   "imports": {
-    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
-    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    "three": "./vendor/three-0.160.0/build/three.module.min.js",
+    "three/addons/": "./vendor/three-0.160.0/examples/jsm/"
   }
 }
 </script>

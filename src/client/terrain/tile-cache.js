@@ -8,10 +8,12 @@ import { tileKey, tileUrl } from './tile-pyramid.js';
  * Creates a height texture cache with a fixed maximum entry count to avoid unbounded GPU memory use.
  * Cache entries are keyed by tile pyramid coordinate and evicted by least-recent access when size exceeds maxEntries.
  */
-export function createTileCache({ THREE, maxEntries = 400 }) {
+export function createTileCache({ THREE, maxEntries = 400, maxConcurrent = Infinity, invalidate = () => {} }) {
   const tileCache = new Map();
   const MAX_CACHE = maxEntries;
   const loader = new THREE.TextureLoader();
+  let active = 0;
+  const pending = new Map();
 
   /**
    * Returns the cache record for a tile, starting an async texture load on first request.
@@ -20,10 +22,32 @@ export function createTileCache({ THREE, maxEntries = 400 }) {
   function getTile(z, x, y) {
     const k = tileKey(z, x, y);
     let t = tileCache.get(k);
-    if (t) { t.lastUsed = performance.now(); return t; }
+    if (t) {
+      t.lastUsed = performance.now();
+      if (t.queued) pending.set(k, t);
+      return t;
+    }
     t = { tex: null, lastUsed: performance.now(), loading: true, missing: false };
     tileCache.set(k, t);
-    loader.load(tileUrl(z, x, y), tex => {
+    t.z = z;
+    t.url = tileUrl(z, x, y);
+    t.attempts = 0;
+    if (maxConcurrent === Infinity) start(k, t);
+    else {
+      t.queued = true;
+      pending.set(k, t);
+    }
+    return t;
+  }
+
+  function start(k, t) {
+    t.attempts++;
+    active++;
+    t.queued = false;
+    loader.load(t.url, tex => {
+      active--;
+      invalidate();
+      if (tileCache.get(k) !== t) { tex.dispose(); return; }
       tex.flipY = false;
       tex.minFilter = THREE.LinearFilter;
       tex.magFilter = THREE.LinearFilter;
@@ -31,8 +55,21 @@ export function createTileCache({ THREE, maxEntries = 400 }) {
       tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
       tex.colorSpace = THREE.NoColorSpace;
       t.tex = tex; t.loading = false;
-    }, undefined, () => { t.loading = false; t.missing = true; });
-    return t;
+    }, undefined, () => {
+      active--;
+      invalidate();
+      t.loading = false;
+      t.missing = true;
+      if (t.attempts < 3 && maxConcurrent !== Infinity) {
+        setTimeout(() => {
+          if (tileCache.get(k) !== t) return;
+          t.queued = true;
+          t.loading = true;
+          t.missing = false;
+          invalidate();
+        }, 250 * t.attempts);
+      }
+    });
   }
 
   /**
@@ -40,6 +77,16 @@ export function createTileCache({ THREE, maxEntries = 400 }) {
    * Entries are sorted by lastUsed so the oldest excess records are removed until MAX_CACHE is restored.
    */
   function evictCache() {
+    // Rebuild the queue on every traversal so a teleport drops stale requests.
+    // Fetch shared ancestors first, leaving connections free for visible layers.
+    if (pending.size) {
+      const requests = [...pending].sort((a, b) => a[1].z - b[1].z);
+      for (const [k, t] of requests) {
+        if (active >= maxConcurrent) break;
+        start(k, t);
+      }
+      pending.clear();
+    }
     if (tileCache.size <= MAX_CACHE) return;
     const arr = [...tileCache.entries()].sort((a, b) => a[1].lastUsed - b[1].lastUsed);
     const drop = arr.slice(0, tileCache.size - MAX_CACHE);

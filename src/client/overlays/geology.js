@@ -1,3 +1,4 @@
+import { readAsset } from '../core/load.js';
 /** @file Loads BRR1/QRR1 geology rasters, palettes them, and samples map clicks. */
 import { readMagic } from '../core/binary.js';
 
@@ -110,28 +111,8 @@ export function createGeologySystem({ THREE, geoUniforms, faultsGroup }) {
    * use the same no-Y-flip raster orientation.
    */
   async function loadGeologyRaster(binUrl, paletteUrl, magic) {
-    let buf;
-    let lookupObj = {};
-    try {
-      const r = await fetch(binUrl);
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      buf = await r.arrayBuffer();
-    } catch (e) {
-      console.warn(`${binUrl} not loaded:`, e.message);
-      return null;
-    }
-    try {
-      const jr = await fetch(paletteUrl);
-      if (jr.ok) lookupObj = await jr.json();
-    } catch {}
-
-    let parsed;
-    try {
-      parsed = parseGeologyRasterBuffer(buf, magic);
-    } catch (e) {
-      console.warn(`${binUrl}: ${e.message}`);
-      return null;
-    }
+    const [buf, lookupObj] = await Promise.all([readAsset(binUrl), readAsset(paletteUrl, 'json')]);
+    const parsed = parseGeologyRasterBuffer(buf, magic);
     const { w, h, ids, rgBytes, bbox } = parsed;
     const tex = new THREE.DataTexture(rgBytes, w, h, THREE.RGFormat, THREE.UnsignedByteType);
     tex.minFilter = THREE.NearestFilter;

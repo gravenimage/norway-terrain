@@ -17,12 +17,21 @@ function debugFlagEnabled() {
 }
 
 /**
- * Starts the perpetual render loop that advances controls, visibility, cache maintenance, and presentation in a stable order.
+ * Starts the on-demand render loop that advances controls, visibility, cache maintenance, and presentation in a stable order.
  * The loop only orchestrates shared controls, camera, renderer, scene, terrain, systems, cache, and compass references; their lifetimes remain owned by the caller.
  */
-export function startRenderLoop({ controls, camera, culler, terrain, systems, getBldRange, tileCache, renderer, scene, compass }) {
+export function startRenderLoop({ onView, controls, camera, culler, terrain, systems, getBldRange, tileCache, renderer, scene, compass }) {
   let last = performance.now(), frames = 0;
   let lastFrameTime = performance.now();
+  let scheduled = false;
+  function requestRender() {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(loop);
+  }
+  controls.addEventListener('change', requestRender);
+  systems.roadtrip?.onChange(requestRender);
+  renderer.domElement?.addEventListener('webglcontextrestored', requestRender);
 
   const debug = debugFlagEnabled();
   const perfTotals = debug
@@ -52,12 +61,14 @@ export function startRenderLoop({ controls, camera, culler, terrain, systems, ge
    * Keeping this sequence explicit prevents culling or overlays from using stale camera state.
    */
   function loop() {
-    requestAnimationFrame(loop);
+    scheduled = false;
     const tNow = performance.now();
     const dt = Math.min(0.1, (tNow - lastFrameTime) / 1000); // clamp to 100ms to avoid huge jumps after tab-switches
     lastFrameTime = tNow;
     timed('controls', () => controls.update());
     if (systems.roadtrip) timed('roadtrip', () => systems.roadtrip.update(dt));
+    if (systems.roadtrip?.getState().mode === 'driving') requestRender();
+    onView?.();
     if (systems.labels) timed('labels', () => systems.labels.update(camera));
     terrain.recycleAll();
 
@@ -74,10 +85,12 @@ export function startRenderLoop({ controls, camera, culler, terrain, systems, ge
     frames++;
     if (debug) perfSamples++;
     const now = performance.now();
+    // An idle scene may have no further frames with which to refresh the HUD.
+    updateHud({ drawn: terrain.getDrawnCount(), cacheSize: tileCache.size });
     if (now - last > 500) {
       updateFps(frames * 1000 / (now - last));
       frames = 0; last = now;
-      updateHud({ drawn: terrain.getDrawnCount(), cacheSize: tileCache.size });
+
       if (debug && perfHud && perfSamples > 0) {
         const lines = Object.entries(perfTotals)
           .sort((a, b) => b[1] - a[1])
@@ -89,5 +102,6 @@ export function startRenderLoop({ controls, camera, culler, terrain, systems, ge
     }
   }
 
-  loop();
+  requestRender();
+  return requestRender;
 }

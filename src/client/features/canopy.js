@@ -13,7 +13,7 @@ export const CANOPY_CONTRACT = Object.freeze({
  * int32 kx/ky, float32 center/min/max/radius, uint32 vertex/triangle counts,
  * tightly packed float32 xyz vertices and uint16 triangle indices with optional
  * uint16 padding. Returns a plain object with version, nCells, totalTris, and
- * cells whose verts/indices are sliced typed arrays.
+ * cells whose verts/indices are read-only views.
  */
 export function parseCanopyBuffer(buffer) {
   const view = new DataView(buffer);
@@ -33,9 +33,9 @@ export function parseCanopyBuffer(buffer) {
     const radius = view.getFloat32(off, true); off += 4;
     const nV = view.getUint32(off, true); off += 4;
     const nT = view.getUint32(off, true); off += 4;
-    const verts = new Float32Array(buffer, off, nV * 3).slice();
+    const verts = new Float32Array(buffer, off, nV * 3);
     off += nV * 12;
-    const indices = new Uint16Array(buffer, off, nT * 3).slice();
+    const indices = new Uint16Array(buffer, off, nT * 3);
     off += nT * 6;
     if ((nT * 3) & 1) off += 2;
     cells.push({ kx, ky, cx, cy, czMin, czMax, radius, nV, nT, verts, indices });

@@ -1,3 +1,4 @@
+import { readAsset } from '../core/load.js';
 /**
  * @file Road-trip mode: rail-guided camera that drives along a pre-extracted polyline at
  * constant speed and configurable height. Supports multiple routes via `trips.json`
@@ -116,6 +117,8 @@ export function createRoadTripSystem({
   let trips = null;            // array of manifest entries, or null until load() resolves
   let currentTripId = null;    // id of the active trip, or null while unloaded
   let route = null;            // { floats, nPts, idxFrom, idxTo, totalLen } for currentTripId
+  let loadError = null;
+  let sequence = 0;
   let mode = 'idle';
   let progress = 0;
   let direction = 1;           // +1 = toward "to" (s increasing), -1 = toward "from"
@@ -152,6 +155,7 @@ export function createRoadTripSystem({
     const trip = getCurrentTrip();
     return {
       loaded: route !== null,
+      loadError,
       mode,
       progress,
       totalLen: route ? route.totalLen : 0,
@@ -282,8 +286,12 @@ export function createRoadTripSystem({
      * unknown (or no preference recorded). Idempotent on failure: leaves `route = null`.
      */
     async load() {
+      const token = ++sequence;
+      loadError = null;
+      notify();
       try {
-        const manifest = await (await fetch(TRIPS_MANIFEST_URL)).json();
+        const manifest = await readAsset(TRIPS_MANIFEST_URL, 'json');
+        if (token !== sequence) return;
         if (!Array.isArray(manifest) || manifest.length === 0) {
           throw new Error('trips.json is empty or malformed');
         }
@@ -291,10 +299,14 @@ export function createRoadTripSystem({
         const persisted = readPersistedTripId();
         const initial = trips.find((t) => t.id === persisted) || trips[0];
         currentTripId = initial.id;
-        const ab = await (await fetch(initial.file)).arrayBuffer();
+        notify();
+        const ab = await readAsset(initial.file);
+        if (token !== sequence) return;
         adoptRouteFromBuffer(ab);
         notify();
       } catch (e) {
+        if (token !== sequence) return;
+        loadError = e.message;
         console.warn('road-trip load failed:', e);
         notify();
       }
@@ -309,19 +321,27 @@ export function createRoadTripSystem({
     async setTrip(tripId) {
       if (!trips) return;
       const trip = trips.find((t) => t.id === tripId);
-      if (!trip || trip.id === currentTripId) return;
+      if (!trip || (trip.id === currentTripId && !loadError)) return;
       if (mode === 'driving') {
         mode = 'idle';
         if (controls) { controls.enabled = true; controls.update?.(); }
       }
+      const token = ++sequence;
+      route = null;
+      currentTripId = trip.id;
+      loadError = null;
+      notify();
       try {
-        const ab = await (await fetch(trip.file)).arrayBuffer();
-        currentTripId = trip.id;
+        const ab = await readAsset(trip.file);
+        if (token !== sequence) return;
         adoptRouteFromBuffer(ab);
         writePersistedTripId(trip.id);
         applyCamera(0);
         notify();
       } catch (e) {
+        if (token !== sequence) return;
+        loadError = e.message;
+        notify();
         console.warn(`road-trip setTrip(${tripId}) failed:`, e);
       }
     },

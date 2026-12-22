@@ -1,3 +1,4 @@
+import { readAsset } from '../core/load.js';
 /** @file WATR water parser and stateful water scene system. */
 import { assertMagic } from '../core/binary.js';
 
@@ -13,7 +14,7 @@ export const WATER_CONTRACT = Object.freeze({
  * int32 kx/ky, float32 center/min/max/radius, uint32 vertex/triangle counts,
  * tightly packed float32 xyz vertices and uint16 triangle indices with optional
  * uint16 padding. Returns a plain object with version, nCells, totalTris, and
- * cells whose verts/indices are sliced typed arrays.
+ * cells whose verts/indices are read-only views.
  */
 export function parseWaterBuffer(buffer) {
   const view = new DataView(buffer);
@@ -33,9 +34,9 @@ export function parseWaterBuffer(buffer) {
     const radius = view.getFloat32(off, true); off += 4;
     const nV = view.getUint32(off, true); off += 4;
     const nT = view.getUint32(off, true); off += 4;
-    const verts = new Float32Array(buffer, off, nV * 3).slice();
+    const verts = new Float32Array(buffer, off, nV * 3);
     off += nV * 12;
-    const indices = new Uint16Array(buffer, off, nT * 3).slice();
+    const indices = new Uint16Array(buffer, off, nT * 3);
     off += nT * 6;
     if ((nT * 3) & 1) off += 2;
     cells.push({ kx, ky, cx, cy, czMin, czMax, radius, nV, nT, verts, indices });
@@ -53,6 +54,11 @@ export function parseWaterBuffer(buffer) {
 export function createWaterSystem({ THREE, scene, waterUniforms, waterMaterial }) {
   const waterGroup = THREE.Group ? new THREE.Group() : { add() {} };
   const waterCells = [];
+  function updateBounds(geometry, x, y, lo, hi, radius) {
+    const exag = waterUniforms.uExag.value;
+    geometry.boundingSphere = new THREE.Sphere(
+      new THREE.Vector3(x, y, (lo + hi) * exag / 2), radius + (hi - lo) * exag / 2 + 20);
+  }
   if (scene && scene.add) scene.add(waterGroup);
 
   return {
@@ -62,24 +68,20 @@ export function createWaterSystem({ THREE, scene, waterUniforms, waterMaterial }
      * appends a HUD summary without returning scene objects.
      */
     async load() {
-      try {
-        const ab = await (await fetch('water.bin')).arrayBuffer();
-        const parsed = parseWaterBuffer(ab);
-        for (const { kx, ky, cx, cy, czMin, czMax, radius, verts, indices } of parsed.cells) {
-          const geom = new THREE.BufferGeometry();
-          geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-          geom.setIndex(new THREE.BufferAttribute(indices, 1));
-          const mesh = new THREE.Mesh(geom, waterMaterial);
-          mesh.frustumCulled = false;
-          mesh.renderOrder = 0;
-          waterGroup.add(mesh);
-          waterCells.push({ mesh, cx, cy, czMin, czMax, radius, kx, ky });
-        }
-        document.getElementById('hud').insertAdjacentHTML('beforeend',
-          `<br>water: ${parsed.nCells} cells, ${parsed.totalTris.toLocaleString()} tris`);
-      } catch (e) {
-        console.warn('water.bin not loaded:', e);
+      const ab = await readAsset('water.bin');
+      const parsed = parseWaterBuffer(ab);
+      for (const { kx, ky, cx, cy, czMin, czMax, radius, verts, indices } of parsed.cells) {
+        const geom = new THREE.BufferGeometry();
+        geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+        geom.setIndex(new THREE.BufferAttribute(indices, 1));
+        const mesh = new THREE.Mesh(geom, waterMaterial);
+        updateBounds(geom, cx, cy, czMin, czMax, radius);
+        mesh.renderOrder = 0;
+        waterGroup.add(mesh);
+        waterCells.push({ mesh, cx, cy, czMin, czMax, radius, kx, ky });
       }
+      document.getElementById('hud').insertAdjacentHTML('beforeend',
+        `<br>water: ${parsed.nCells} cells, ${parsed.totalTris.toLocaleString()} tris`);
     },
     /**
      * Mutate the shared water uniform in place so all water meshes follow the
@@ -87,6 +89,7 @@ export function createWaterSystem({ THREE, scene, waterUniforms, waterMaterial }
      */
     setExaggeration(value) {
       waterUniforms.uExag.value = value;
+      for (const c of waterCells) updateBounds(c.mesh.geometry, c.cx, c.cy, c.czMin, c.czMax, c.radius);
     },
   };
 }

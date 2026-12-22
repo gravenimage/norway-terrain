@@ -1,3 +1,4 @@
+import { indexCells } from '../core/spatial-grid.js';
 /**
  * @file CPU-side placement obstacles service.
  *
@@ -11,10 +12,9 @@
  *
  * Lifecycle:
  *   1. init.js creates one instance and passes it into the roads, buildings, and forest systems.
- *   2. roads.js calls setRoads(...) after parsing osm.bin (or markRoadsEmpty() on failure).
- *   3. buildings.js calls setBuildings(...) after parsing buildings.bin (or markBuildingsEmpty()).
- *   4. forest.js awaits roadsReady and buildingsReady before generating tree instances and calls
- *      isBlocked(x, y) per candidate, dropping those that hit roads or buildings.
+ *   2. roads.js publishes its compact grid after preparation.
+ *   3. buildings.js publishes footprints before building meshes. Failed layers can be retried.
+ *   4. The forest worker waits for both snapshots. Until then the canopy covers the view.
  *
  * The hot-loop math now lives in core/obstacles-query.js so it can be shared with the forest
  * generation Web Worker. This file owns lifecycle (ready promises + setters) plus the flat-state
@@ -23,7 +23,6 @@
 
 import {
   couldBeBlocked as couldBeBlockedQuery,
-  flattenBuildingCells,
   flattenRoadCells,
   isBlocked as isBlockedQuery,
 } from '../core/obstacles-query.js';
@@ -49,7 +48,7 @@ export function createPlacementObstacles() {
    * lookups, and so the whole state can be transferred to a worker.
    */
   function setRoads(input) {
-    roadsState = flattenRoadCells(input);
+    roadsState = input.cellStarts ? input : flattenRoadCells(input);
     resolveRoads();
   }
 
@@ -65,45 +64,14 @@ export function createPlacementObstacles() {
    * Register parsed BLD1 records and build a fine spatial grid keyed at the given metre cell size
    * so isBlocked() only probes the small 3x3 neighbourhood of candidate buildings near the query.
    */
-  function setBuildings({ records, n, gridMetres = 200 }) {
+  function setBuildings({ records, n, gridMetres = 200, grid }) {
     if (!n) {
       buildingsState = null;
       buildingsBlankRecords = records;
       resolveBuildings();
       return;
     }
-    let xMin = Infinity, yMin = Infinity, xMax = -Infinity, yMax = -Infinity;
-    for (let i = 0; i < n; i += 1) {
-      const cx = records.cx[i];
-      const cy = records.cy[i];
-      const halfDiag = 0.5 * Math.hypot(records.length[i], records.width[i]);
-      if (cx - halfDiag < xMin) xMin = cx - halfDiag;
-      if (cy - halfDiag < yMin) yMin = cy - halfDiag;
-      if (cx + halfDiag > xMax) xMax = cx + halfDiag;
-      if (cy + halfDiag > yMax) yMax = cy + halfDiag;
-    }
-    const cellSize = gridMetres;
-    const gridW = Math.max(1, Math.ceil((xMax - xMin) / cellSize));
-    const gridH = Math.max(1, Math.ceil((yMax - yMin) / cellSize));
-    const cells = new Array(gridW * gridH);
-    for (let i = 0; i < cells.length; i += 1) cells[i] = [];
-    for (let i = 0; i < n; i += 1) {
-      const cx = records.cx[i];
-      const cy = records.cy[i];
-      const halfDiag = 0.5 * Math.hypot(records.length[i], records.width[i]);
-      let gx0 = Math.floor((cx - halfDiag - xMin) / cellSize);
-      let gx1 = Math.floor((cx + halfDiag - xMin) / cellSize);
-      let gy0 = Math.floor((cy - halfDiag - yMin) / cellSize);
-      let gy1 = Math.floor((cy + halfDiag - yMin) / cellSize);
-      if (gx0 < 0) gx0 = 0; if (gy0 < 0) gy0 = 0;
-      if (gx1 >= gridW) gx1 = gridW - 1; if (gy1 >= gridH) gy1 = gridH - 1;
-      for (let gy = gy0; gy <= gy1; gy += 1) {
-        for (let gx = gx0; gx <= gx1; gx += 1) {
-          cells[gy * gridW + gx].push(i);
-        }
-      }
-    }
-    buildingsState = flattenBuildingCells({ records, n, cells, gridW, gridH, cellSize, xMin, yMin });
+    buildingsState = grid || buildBuildingGrid(records, n, gridMetres);
     resolveBuildings();
   }
 
@@ -232,5 +200,46 @@ export function createNullObstacles() {
     couldBeBlocked() { return false; },
     serializeForWorker() { return { roads: null, buildings: null }; },
     collectTransferables() { return []; },
+  };
+}
+
+
+export function buildBuildingGrid(records, n, gridMetres = 200) {
+  if (!n) return null;
+  let xMin = Infinity, yMin = Infinity, xMax = -Infinity, yMax = -Infinity;
+  for (let i = 0; i < n; i += 1) {
+    const cx = records.cx[i];
+    const cy = records.cy[i];
+    const halfDiag = 0.5 * Math.hypot(records.length[i], records.width[i]);
+    if (cx - halfDiag < xMin) xMin = cx - halfDiag;
+    if (cy - halfDiag < yMin) yMin = cy - halfDiag;
+    if (cx + halfDiag > xMax) xMax = cx + halfDiag;
+    if (cy + halfDiag > yMax) yMax = cy + halfDiag;
+  }
+  const cellSize = gridMetres;
+  const gridW = Math.max(1, Math.ceil((xMax - xMin) / cellSize));
+  const gridH = Math.max(1, Math.ceil((yMax - yMin) / cellSize));
+  const { starts, indices } = indexCells(gridW * gridH, add => {
+    for (let i = 0; i < n; i += 1) {
+      const cx = records.cx[i];
+      const cy = records.cy[i];
+      const halfDiag = 0.5 * Math.hypot(records.length[i], records.width[i]);
+      let gx0 = Math.floor((cx - halfDiag - xMin) / cellSize);
+      let gx1 = Math.floor((cx + halfDiag - xMin) / cellSize);
+      let gy0 = Math.floor((cy - halfDiag - yMin) / cellSize);
+      let gy1 = Math.floor((cy + halfDiag - yMin) / cellSize);
+      if (gx0 < 0) gx0 = 0; if (gy0 < 0) gy0 = 0;
+      if (gx1 >= gridW) gx1 = gridW - 1; if (gy1 >= gridH) gy1 = gridH - 1;
+      for (let gy = gy0; gy <= gy1; gy += 1) {
+        for (let gx = gx0; gx <= gx1; gx += 1) {
+          add(gy * gridW + gx, i);
+        }
+      }
+    }
+  });
+  return {
+    recCx: records.cx, recCy: records.cy, recAngle: records.angle,
+    recWidth: records.width, recLength: records.length,
+    cellStarts: starts, cellBldIdx: indices, gridW, gridH, cellSize, xMin, yMin,
   };
 }

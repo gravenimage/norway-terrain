@@ -1,3 +1,4 @@
+import { layerLoader, readAsset } from './core/load.js';
 /**
  * @file Owns viewer bootstrapping: metadata loading, scene construction, system wiring, UI attachment, and render-loop startup. Shared uniforms and system references are intentionally passed by reference so controls can mutate live rendering state.
  */
@@ -93,10 +94,7 @@ export async function initializeViewer(deps) {
  * Internal bootstrap body. Extracted so the outer initializeViewer can wrap it in a single try/catch without indenting the entire module.
  */
 async function _initializeViewerImpl({ THREE, MapControls }) {
-  const metaResp = await fetch('tiles/meta.json');
-  if (!metaResp.ok) {
-    throw new Error(`tiles/meta.json fetch failed: HTTP ${metaResp.status} ${metaResp.statusText}`);
-  }
+  const metaResp = await readAsset('tiles/meta.json', 'response');
   const meta = await metaResp.json();
   const world = createWorldTransform(meta);
   const ROOT_X = world.rootX;
@@ -126,7 +124,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   // Dev-only debug handle: exposes the live scene graph to the browser console
   // and to e2e tests. Not part of any public API — do not depend on it from
   // production code paths.
-  window.__viewer = { camera, controls, renderer, scene };
+  window.__viewer = { camera, controls, renderer, scene, groups };
   
   // ---------- persist camera + target across reloads ----------
   const CAM_STORAGE_KEY = CAMERA_STORAGE_KEY;
@@ -169,7 +167,9 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   // Async-loader progress UI. Each loader (forest, canopy, etc.) reports its
   // own phase + counters here so the user sees what the page is doing during
   // the multi-second forest generation pass.
-  const progressTracker = createProgressTracker();
+  let scheduleFrame;
+  const invalidate = () => scheduleFrame?.();
+  const progressTracker = createProgressTracker({ onChange: invalidate });
 
   
   // ---------- OSM overlay (roads + kommune boundaries) ----------
@@ -195,6 +195,8 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   };
   const buildingMaterial = createBuildingMaterial(buildingUniforms);
   const buildingSystem = createBuildingSystem({
+    camera,
+    invalidate,
     THREE,
     scene,
     buildingsGroup,
@@ -203,7 +205,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
     elevationMax: ELEV_MAX,
     obstacles: placementObstacles,
   });
-  buildingSystem.load();
+  const loadBuildings = layerLoader(progressTracker, 'Buildings', () => buildingSystem.load());
   
   // ---------- Civic amenities (pitches, parks, playgrounds, props) ----------
   const amenityAreaUniforms = {
@@ -233,7 +235,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
     amenityAreaUniforms,
     amenityPropUniforms,
   });
-  amenitiesSystem.load();
+
   
   // Shared road overlay uniforms. Roads are NOT drawn as separate meshes;
   // instead, the terrain fragment shader looks up the nearest road segment
@@ -277,6 +279,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
     ...aliasRoadUniforms(roadUniforms),
   };
   const forestSystem = createForestSystem({
+    indexUrl: metaResp.headers.get('X-Forest-Index'),
     THREE,
     treesGroup,
     canopyGroup,
@@ -285,14 +288,8 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
     elevationMax: ELEV_MAX,
     obstacles: placementObstacles,
     progress: progressTracker,
+    invalidate,
   });
-  // Sequence the two big forest fetches: canopy.bin (~8 MB) is small but was
-  // observed taking 30+ s in dev when forest.bin (~94 MB) was fetched in
-  // parallel and saturated the connection. Loading canopy first lets it land
-  // in seconds; the user sees forest LOD almost immediately, and forest.bin
-  // then gets the full pipe to itself.
-  forestSystem.loadCanopy().then(() => forestSystem.loadTrees());
-  
   // ---------------- inland water bodies ----------------
   const waterUniforms = {
     uExag: { value: 1.4 },
@@ -302,11 +299,11 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   };
   const waterMaterial = createWaterMaterial(waterUniforms);
   const waterSystem = createWaterSystem({ THREE, scene, waterUniforms, waterMaterial });
-  waterSystem.load();
+
   // ---------------- end inland water -----------------
   
   
-  const tileCache = createTileCache({ THREE, maxEntries: 400 });
+  const tileCache = createTileCache({ THREE, maxEntries: 400, maxConcurrent: 4, invalidate });
   
   // ---------- shared geometry ----------
   const SEG = DEFAULT_SEGMENTS;
@@ -385,12 +382,12 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
     obstacles: placementObstacles,
   });
   roadSystem.setExaggeration(appState.get('exag'));
-  roadSystem.load();
+  const loadRoads = layerLoader(progressTracker, 'Roads', () => roadSystem.load());
   // ---------------- faults layer (FLT1) -----------------
   // ---------------- geology raster overlay (BRR1 / QRR1) -----------------
   const geologySystem = createGeologySystem({ THREE, geoUniforms, faultsGroup });
-  geologySystem.loadBedrock();
-  geologySystem.loadQuaternary();
+  const loadBedrock = layerLoader(progressTracker, 'Bedrock', () => geologySystem.loadBedrock());
+  const loadQuaternary = layerLoader(progressTracker, 'Quaternary', () => geologySystem.loadQuaternary());
   // ---------------- end geology raster overlay -----------------
   
   const faultSystem = createFaultSystem({
@@ -402,7 +399,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
      */
     getExaggeration: () => appState.get('exag'),
   });
-  faultSystem.load();
+  const loadFaults = layerLoader(progressTracker, 'Faults', () => faultSystem.load());
   // ---------------- end faults layer -----------------
   
   // ---------------- click-to-identify geology (raster lookup) -----------------
@@ -489,7 +486,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
     scene,
     getExag: () => appState.get('exag'),
   });
-  labelsSystem.load();
+
 
   // ---------- appState fan-out ----------
   // Single subscriber that mirrors every appState change into the appropriate
@@ -497,6 +494,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   // is the only place in the client that translates UI state into rendering
   // side effects.
   appState.subscribe(({ name, value }) => {
+    invalidate();
     switch (name) {
       case 'exag': {
         overlayUniforms.uExag.value = value;
@@ -568,6 +566,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
         break;
       }
       case 'showBedrock': {
+        if (value) { loadBedrock(); loadQuaternary(); }
         geologySystem.setBedrockVisible(value);
         forestSystem.updateForGeology({
           bedrockVisible: Boolean(geoUniforms.uBedShow.value),
@@ -576,6 +575,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
         break;
       }
       case 'showQuaternary': {
+        if (value) { loadBedrock(); loadQuaternary(); }
         geologySystem.setQuaternaryVisible(value);
         forestSystem.updateForGeology({
           bedrockVisible: Boolean(geoUniforms.uBedShow.value),
@@ -584,6 +584,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
         break;
       }
       case 'showFaults': {
+        if (value) loadFaults();
         faultSystem.setVisible(value);
         break;
       }
@@ -616,7 +617,8 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
     getSegments: () => terrainLod.getSegments(),
   });
   
-  addEventListener('resize', viewerScene.resize);
+  addEventListener('resize', () => { viewerScene.resize(); invalidate(); });
+  document.addEventListener('visibilitychange', invalidate);
 
   // Road-trip mode (E39 rail-guided camera). Constructed late so it can capture the latest
   // controls reference and the live exag getter; load() is fire-and-forget like other systems.
@@ -631,7 +633,33 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   roadTripSystem.load();
   attachRoadTripPanel({ roadTripSystem });
 
-  startRenderLoop({
+  // Start the worker handshake and the route before terrain refinement fills the queue.
+  layerLoader(progressTracker, 'Forest index', () => forestSystem.load())();
+  const loadWater = layerLoader(progressTracker, 'Water', () => waterSystem.load());
+  const loadAmenities = layerLoader(progressTracker, 'Amenities', () => amenitiesSystem.load());
+  const loadLabels = layerLoader(progressTracker, 'Places', () => labelsSystem.load());
+  const roads = loadRoads();
+  loadLabels();
+
+  // A fresh camera starts 90 km up. Wait until houses could become visible,
+  // including in a restored view or after a Road Trip teleport. Trees also
+  // need the footprints even when the buildings checkbox is off.
+  let localStarted = false;
+  const hint = document.getElementById('building-hint');
+  function startLocalScenery() {
+    if (localStarted) return;
+    const altitude = camera.position.z - ELEV_MAX * appState.get('exag');
+    const range = Math.max(appState.get('buildingRange'), treeUniforms.uFadeFar.value);
+    if (altitude > range + 6000) return;
+    localStarted = true;
+    if (hint) hint.hidden = true;
+    loadBuildings().then(loadAmenities);
+  }
+  startLocalScenery();
+  roads.then(loadWater);
+
+  scheduleFrame = startRenderLoop({
+    onView: startLocalScenery,
     controls, camera, culler, terrain: terrainLod,
     systems: { buildings: buildingSystem, forest: forestSystem, roadtrip: roadTripSystem, labels: labelsSystem },
     /**

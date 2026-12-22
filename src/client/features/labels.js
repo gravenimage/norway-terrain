@@ -1,3 +1,4 @@
+import { readAsset } from '../core/load.js';
 /**
  * @file Place-name labels: floating sprites above named OSM features (towns, peaks, hills,
  * lakes) within a culling radius of the camera. Loads `features.json` produced by
@@ -152,9 +153,7 @@ export function createLabelSystem({
   }
 
   async function load() {
-    const res = await fetch(src);
-    if (!res.ok) throw new Error(`labels: fetch ${src} failed: ${res.status}`);
-    const json = await res.json();
+    const json = await readAsset(src, 'json');
     features = parseFeaturesJson(json);
     sprites = new Array(features.length).fill(null);
     // Force a cull pass on next update.

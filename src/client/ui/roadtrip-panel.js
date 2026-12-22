@@ -121,7 +121,14 @@ export function attachRoadTripPanel({ roadTripSystem }) {
       tripSelect.value = state.currentTripId;
     }
     if (!state.loaded) {
-      statusEl.textContent = 'loading…';
+      statusEl.textContent = state.loadError ? 'Route unavailable ' : 'loading…';
+      if (state.loadError) {
+        const retry = document.createElement('button');
+        retry.textContent = 'Retry';
+        retry.title = state.loadError;
+        retry.onclick = () => state.currentTripId ? roadTripSystem.setTrip(state.currentTripId) : roadTripSystem.load();
+        statusEl.appendChild(retry);
+      }
       btnDrive.disabled = btnStop.disabled = btnTpFrom.disabled = btnTpTo.disabled = true;
       return;
     }

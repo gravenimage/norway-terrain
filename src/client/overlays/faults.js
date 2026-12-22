@@ -1,3 +1,4 @@
+import { readAsset } from '../core/load.js';
 /** @file Parses and renders fault-line overlays from FLT1 binary segment data. */
 import { readMagic } from '../core/binary.js';
 
@@ -51,22 +52,7 @@ export function createFaultSystem({ THREE, scene, faultsGroup, getExaggeration =
      * with exaggerated THREE.LineSegments owned by this system.
      */
     async load() {
-      let buf;
-      try {
-        const r = await fetch('faults.bin');
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        buf = await r.arrayBuffer();
-      } catch (e) {
-        console.warn('faults.bin not loaded:', e.message);
-        return;
-      }
-      let parsed;
-      try {
-        parsed = parseFaultsBuffer(buf);
-      } catch (e) {
-        console.warn('bad faults magic', e.message.replace('bad faults magic ', ''));
-        return;
-      }
+      const parsed = parseFaultsBuffer(await readAsset('faults.bin'));
       const exag = getExaggeration();
       for (const { nVerts, verts } of parsed.groups) {
         const positions = new Float32Array(verts.length);

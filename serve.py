@@ -13,15 +13,39 @@ import argparse
 import errno
 import http.server
 import socketserver
+import struct
 import sys
+import threading
 import webbrowser
 from pathlib import Path
 
 import reconstitute
+import viewer_packs
 
 ROOT = Path(__file__).resolve().parent
 
 MAX_PORT_TRIES = 20
+
+
+class ViewerHandler(http.server.SimpleHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 30
+    forest_index = None
+    packs_ready = threading.Event()
+
+    def send_head(self):
+        # Only the manifest waits for a first-run build. Terrain and roads can
+        # already render. On failure the client uses the original binaries.
+        index = self.forest_index
+        if index and self.path == "/" + index:
+            self.packs_ready.wait()
+        return super().send_head()
+
+    def end_headers(self):
+        index = self.forest_index
+        if index and getattr(self, "path", "").split("?", 1)[0] == "/tiles/meta.json":
+            self.send_header("X-Forest-Index", index)
+        super().end_headers()
 
 
 class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -67,7 +91,22 @@ def main() -> None:
 
     print(f"\nStep 2/2: starting local server (preferred port {args.port}) ...", flush=True)
 
-    handler = http.server.SimpleHTTPRequestHandler
+    handler = ViewerHandler
+    try:
+        handler.forest_index = viewer_packs.index_path(ROOT).relative_to(ROOT).as_posix()
+
+        def build_packs():
+            try:
+                viewer_packs.prepare(ROOT)
+            except (OSError, ValueError, KeyError, struct.error) as exc:
+                print(f"Forest cache unavailable, using original files ({exc})", flush=True)
+                handler.forest_index = None
+            finally:
+                handler.packs_ready.set()
+
+        threading.Thread(target=build_packs, name="forest-packs").start()
+    except (OSError, ValueError, KeyError, struct.error) as exc:
+        print(f"Forest cache unavailable, using original files ({exc})", flush=True)
     try:
         httpd, port = _bind_server(args.port, handler)
     except RuntimeError as exc:

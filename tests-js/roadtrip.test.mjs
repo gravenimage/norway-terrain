@@ -246,3 +246,23 @@ test('setTrip is a no-op for unknown or already-active trips', async () => {
     assert.equal(sys.getState().currentTripId, before);
   } finally { restore(); }
 });
+
+test('route download error is recoverable without reloading the manifest', async t => {
+  const { camera, controls, canvas } = makeStubs();
+  const sys = createRoadTripSystem({ camera, controls, canvas, getExag: () => 1 });
+  const route = makeRouteBuffer([[0, 0, 0], [100, 0, 0]], 0, 1);
+  let attempts = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url === 'trips.json') return { json: async () => singleTripManifest() };
+    if (!attempts++) return { ok: false, status: 404 };
+    return { arrayBuffer: async () => route };
+  });
+  t.mock.method(console, 'warn', () => {});
+  await sys.load();
+  assert.equal(sys.getTrips().length, 1);
+  assert.match(sys.getState().loadError, /404/);
+  assert.equal(sys.getState().loaded, false);
+  await sys.setTrip('e39');
+  assert.equal(sys.getState().loaded, true);
+  assert.equal(sys.getState().loadError, null);
+});

@@ -10,8 +10,8 @@ import { HUD_IDS } from './dom-ids.js';
 export function updateHud({ drawn, cacheSize }) {
   const tileCount = document.getElementById(HUD_IDS.tileCount);
   const cacheCount = document.getElementById(HUD_IDS.cacheCount);
-  if (tileCount) tileCount.textContent = String(drawn);
-  if (cacheCount) cacheCount.textContent = String(cacheSize);
+  if (tileCount && tileCount.textContent !== String(drawn)) tileCount.textContent = String(drawn);
+  if (cacheCount && cacheCount.textContent !== String(cacheSize)) cacheCount.textContent = String(cacheSize);
 }
 
 /**

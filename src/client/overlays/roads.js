@@ -1,3 +1,6 @@
+import { prepareLayer } from '../services/prepare-layer.js';
+import { indexCells } from '../core/spatial-grid.js';
+import { readAsset } from '../core/load.js';
 /** @file Parses OSM2 road/town overlays and builds road GPU lookup textures. */
 import { assertMagic, concatFloat32 } from '../core/binary.js';
 import { createOverlayLineMaterial } from '../rendering/overlay-line.js';
@@ -106,102 +109,9 @@ export function createRoadSystem({
    * Convert parsed road segments into grid/reference/class DataTextures and assign
    * them to shared `roadUniforms` for terrain-shader road draping.
    */
-  function buildRoadOverlay(segsByClass) {
-    const fallbackBounds = boundsFromSegments(segsByClass);
-    const xMinC = src ? src.xMin - centerX : fallbackBounds.xMin;
-    const yMinC = src ? src.yMin - centerY : fallbackBounds.yMin;
-    const W = src ? src.xMax - src.xMin : Math.max(1, fallbackBounds.xMax - fallbackBounds.xMin);
-    const H = src ? src.yMax - src.yMin : Math.max(1, fallbackBounds.yMax - fallbackBounds.yMin);
-    const cell = 100.0;
-    const gridW = Math.ceil(W / cell);
-    const gridH = Math.ceil(H / cell);
-
-    let N = 0;
-    for (let cls = 0; cls < 5; cls += 1) N += (segsByClass[cls].length / 4) | 0;
-
-    const segAx = new Float32Array(N);
-    const segAy = new Float32Array(N);
-    const segBx = new Float32Array(N);
-    const segBy = new Float32Array(N);
-    const segCls = new Uint8Array(N);
-    {
-      let i = 0;
-      for (let cls = 0; cls < 5; cls += 1) {
-        const arr = segsByClass[cls];
-        const m = (arr.length / 4) | 0;
-        for (let k = 0; k < m; k += 1) {
-          segAx[i] = arr[k * 4 + 0];
-          segAy[i] = arr[k * 4 + 1];
-          segBx[i] = arr[k * 4 + 2];
-          segBy[i] = arr[k * 4 + 3];
-          segCls[i] = cls;
-          i += 1;
-        }
-      }
-    }
-
-    const cellCount = gridW * gridH;
-    const cells = new Array(cellCount);
-    for (let i = 0; i < cellCount; i += 1) cells[i] = [];
-    let maxCellCount = 0;
-    for (let i = 0; i < N; i += 1) {
-      const cls = segCls[i];
-      const hw = ROAD_HALF_W[cls];
-      const minX = Math.min(segAx[i], segBx[i]) - hw;
-      const maxX = Math.max(segAx[i], segBx[i]) + hw;
-      const minY = Math.min(segAy[i], segBy[i]) - hw;
-      const maxY = Math.max(segAy[i], segBy[i]) + hw;
-      let cx0 = Math.floor((minX - xMinC) / cell);
-      let cx1 = Math.floor((maxX - xMinC) / cell);
-      let cy0 = Math.floor((minY - yMinC) / cell);
-      let cy1 = Math.floor((maxY - yMinC) / cell);
-      if (cx1 < 0 || cy1 < 0 || cx0 >= gridW || cy0 >= gridH) continue;
-      if (cx0 < 0) cx0 = 0;
-      if (cx1 >= gridW) cx1 = gridW - 1;
-      if (cy0 < 0) cy0 = 0;
-      if (cy1 >= gridH) cy1 = gridH - 1;
-      for (let cy = cy0; cy <= cy1; cy += 1) {
-        for (let cx = cx0; cx <= cx1; cx += 1) {
-          cells[cy * gridW + cx].push(i);
-        }
-      }
-    }
-
-    let totalRefs = 0;
-    for (let c = 0; c < cellCount; c += 1) {
-      const n = cells[c].length;
-      if (n > maxCellCount) maxCellCount = n;
-      totalRefs += n;
-    }
-
-    const refsTexW = 2048;
-    const refsTexH = Math.max(1, Math.ceil(totalRefs / refsTexW));
-    const refsData = new Float32Array(refsTexW * refsTexH * 4);
-    const clsData = new Uint8Array(refsTexW * refsTexH);
-    const gridData = new Float32Array(gridW * gridH * 2);
-
-    let p = 0;
-    for (let c = 0; c < cellCount; c += 1) {
-      const list = cells[c];
-      gridData[c * 2 + 0] = p;
-      gridData[c * 2 + 1] = list.length;
-      let lim = list.length;
-      if (lim > 128) {
-        list.sort((a, b) => segCls[a] - segCls[b]);
-        lim = 128;
-        gridData[c * 2 + 1] = 128;
-      }
-      for (let kk = 0; kk < lim; kk += 1) {
-        const idx = list[kk];
-        refsData[p * 4 + 0] = segAx[idx];
-        refsData[p * 4 + 1] = segAy[idx];
-        refsData[p * 4 + 2] = segBx[idx];
-        refsData[p * 4 + 3] = segBy[idx];
-        clsData[p] = segCls[idx];
-        p += 1;
-      }
-    }
-
+  function buildRoadOverlay(prepared) {
+    const { gridData, refsData, clsData, gridW, gridH, refsTexW, refsTexH,
+      xMinC, yMinC, cell, placement, maxCellCount, totalRefs, totalSegs: N } = prepared;
     const gridTex = new THREE.DataTexture(gridData, gridW, gridH, THREE.RGFormat, THREE.FloatType);
     gridTex.minFilter = THREE.NearestFilter;
     gridTex.magFilter = THREE.NearestFilter;
@@ -233,14 +143,7 @@ export function createRoadSystem({
     roadUniforms.uRoadReady.value = 1.0;
 
     if (obstacles && typeof obstacles.setRoads === 'function') {
-      // Hand the same per-cell segment index lists to the CPU placement obstacle service so it can
-      // reject tree spawn points sitting on roads. Reusing `cells` is safe — neither the road
-      // overlay code below nor the obstacles service mutates it after construction.
-      obstacles.setRoads({
-        cells,
-        segAx, segAy, segBx, segBy, segCls,
-        gridW, gridH, cellSize: cell, xMinC, yMinC,
-      });
+      obstacles.setRoads(placement);
     }
 
     console.log(`roads: ${N.toLocaleString()} segs · grid ${gridW}×${gridH} @ ${cell}m · ${totalRefs.toLocaleString()} refs · max ${maxCellCount} segs/cell · refs tex ${refsTexW}×${refsTexH}`);
@@ -253,25 +156,20 @@ export function createRoadSystem({
      * `roadUniforms` textures used by the terrain shader.
      */
     async load() {
-      try {
-        const ab = await (await fetch('osm.bin')).arrayBuffer();
-        const parsed = parseRoadsBuffer(ab);
-        for (const { verts } of parsed.townGroups) {
-          const geom = new THREE.BufferGeometry();
-          geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-          const mat = makeLineMaterial(TOWN_COLOR);
-          const ls = new THREE.LineSegments(geom, mat);
-          ls.frustumCulled = false;
-          ls.renderOrder = 11;
-          townsGroup.add(ls);
-        }
-        buildRoadOverlay(parsed.segsByClass);
-        document.getElementById('hud').insertAdjacentHTML('beforeend',
-          `<br>roads: ${parsed.totalSegs.toLocaleString()} segs · kommune: ${parsed.townSegs.toLocaleString()} segs`);
-      } catch (e) {
-        console.warn('osm.bin not loaded:', e);
-        if (obstacles && typeof obstacles.markRoadsEmpty === 'function') obstacles.markRoadsEmpty();
+      const parsed = await prepareLayer('roads', await readAsset('osm.bin'),
+        { src, centerX, centerY }, prepareRoads);
+      for (const { verts } of parsed.townGroups) {
+        const geom = new THREE.BufferGeometry();
+        geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+        const mat = makeLineMaterial(TOWN_COLOR);
+        const ls = new THREE.LineSegments(geom, mat);
+        ls.frustumCulled = false;
+        ls.renderOrder = 11;
+        townsGroup.add(ls);
       }
+      buildRoadOverlay(parsed);
+      document.getElementById('hud').insertAdjacentHTML('beforeend',
+        `<br>roads: ${parsed.totalSegs.toLocaleString()} segs · kommune: ${parsed.townSegs.toLocaleString()} segs`);
     },
     /** Toggle road draping through `roadUniforms.uRoadShow` and the optional roads group. */
     setRoadsVisible(visible) {
@@ -309,5 +207,100 @@ export function createRoadSystem({
     setDrapeOffset(value) {
       overlayUniforms.uOffset.value = value;
     },
+  };
+}
+
+export function prepareRoads(buffer, { src, centerX, centerY }) {
+  const { segsByClass, townGroups, totalSegs, townSegs } = parseRoadsBuffer(buffer);
+  const fallbackBounds = src ? null : boundsFromSegments(segsByClass);
+  const xMinC = src ? src.xMin - centerX : fallbackBounds.xMin;
+  const yMinC = src ? src.yMin - centerY : fallbackBounds.yMin;
+  const W = src ? src.xMax - src.xMin : Math.max(1, fallbackBounds.xMax - fallbackBounds.xMin);
+  const H = src ? src.yMax - src.yMin : Math.max(1, fallbackBounds.yMax - fallbackBounds.yMin);
+  const cell = 100.0;
+  const gridW = Math.ceil(W / cell);
+  const gridH = Math.ceil(H / cell);
+
+  let N = 0;
+  for (let cls = 0; cls < 5; cls += 1) N += (segsByClass[cls].length / 4) | 0;
+
+  const segAx = new Float32Array(N);
+  const segAy = new Float32Array(N);
+  const segBx = new Float32Array(N);
+  const segBy = new Float32Array(N);
+  const segCls = new Uint8Array(N);
+  {
+    let i = 0;
+    for (let cls = 0; cls < 5; cls += 1) {
+      const arr = segsByClass[cls];
+      const m = (arr.length / 4) | 0;
+      for (let k = 0; k < m; k += 1) {
+        segAx[i] = arr[k * 4 + 0];
+        segAy[i] = arr[k * 4 + 1];
+        segBx[i] = arr[k * 4 + 2];
+        segBy[i] = arr[k * 4 + 3];
+        segCls[i] = cls;
+        i += 1;
+      }
+    }
+  }
+
+  const cellCount = gridW * gridH;
+  let maxCellCount = 0;
+  const { starts, indices } = indexCells(cellCount, add => {
+    for (let i = 0; i < N; i += 1) {
+      const cls = segCls[i];
+      const hw = ROAD_HALF_W[cls];
+      const minX = Math.min(segAx[i], segBx[i]) - hw;
+      const maxX = Math.max(segAx[i], segBx[i]) + hw;
+      const minY = Math.min(segAy[i], segBy[i]) - hw;
+      const maxY = Math.max(segAy[i], segBy[i]) + hw;
+      let cx0 = Math.floor((minX - xMinC) / cell);
+      let cx1 = Math.floor((maxX - xMinC) / cell);
+      let cy0 = Math.floor((minY - yMinC) / cell);
+      let cy1 = Math.floor((maxY - yMinC) / cell);
+      if (cx1 < 0 || cy1 < 0 || cx0 >= gridW || cy0 >= gridH) continue;
+      if (cx0 < 0) cx0 = 0;
+      if (cx1 >= gridW) cx1 = gridW - 1;
+      if (cy0 < 0) cy0 = 0;
+      if (cy1 >= gridH) cy1 = gridH - 1;
+      for (let cy = cy0; cy <= cy1; cy += 1) {
+        for (let cx = cx0; cx <= cx1; cx += 1) {
+          add(cy * gridW + cx, i);
+        }
+      }
+    }
+  });
+  const totalRefs = indices.length;
+  const refsTexW = 2048;
+  const refsTexH = Math.max(1, Math.ceil(totalRefs / refsTexW));
+  const refsData = new Float32Array(refsTexW * refsTexH * 4);
+  const clsData = new Uint8Array(refsTexW * refsTexH);
+  const gridData = new Float32Array(gridW * gridH * 2);
+
+  let p = 0;
+  for (let c = 0; c < cellCount; c += 1) {
+    const count = starts[c + 1] - starts[c];
+    maxCellCount = Math.max(maxCellCount, count);
+    // Segments are inserted in class order. Cap only the GPU loop.
+    const lim = Math.min(count, 128);
+    gridData[c * 2] = p;
+    gridData[c * 2 + 1] = lim;
+    for (let kk = 0; kk < lim; kk++) {
+      const idx = indices[starts[c] + kk];
+      refsData[p * 4 + 0] = segAx[idx];
+      refsData[p * 4 + 1] = segAy[idx];
+      refsData[p * 4 + 2] = segBx[idx];
+      refsData[p * 4 + 3] = segBy[idx];
+      clsData[p] = segCls[idx];
+      p += 1;
+    }
+  }
+
+  return {
+    townGroups, totalSegs, townSegs, gridData, refsData, clsData, gridW, gridH,
+    refsTexW, refsTexH, xMinC, yMinC, cell, maxCellCount, totalRefs,
+    placement: { cellStarts: starts, cellSegIdx: indices, segAx, segAy, segBx, segBy,
+      segCls, gridW, gridH, cellSize: cell, xMinC, yMinC },
   };
 }

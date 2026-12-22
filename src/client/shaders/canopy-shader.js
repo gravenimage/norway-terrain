@@ -50,6 +50,7 @@ uniform vec3 uSun;
 uniform vec3 uFogColor;
 uniform float uFogNear, uFogFar;
 uniform float uFadeNear, uFadeFar;
+uniform float uDetailReady;
 uniform float uRangeNear, uRangeFar;
 
 ${roadMaskUniformsGLSL}
@@ -93,7 +94,7 @@ void main(){
   vec3 col = base * (0.40 + 0.65 * NdL);
   float dist = vDist;
   ${fogBlendGLSL}
-  float aIn  = smoothstep(uFadeNear, uFadeFar, vDist);
+  float aIn = mix(1.0, smoothstep(uFadeNear, uFadeFar, length(vWorld - cameraPosition)), uDetailReady);
   float aOut = 1.0 - smoothstep(uRangeNear, uRangeFar, vDist);
   float alpha = aIn * aOut;
   if (alpha < 0.01) discard;

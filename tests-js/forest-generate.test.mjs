@@ -84,3 +84,18 @@ test('generateForestBins yields 0 instances and 0 bins for an empty TRE2 buffer'
   assert.equal(summary.instances, 0);
   assert.equal(summary.culled, 0);
 });
+
+test('only selected cells are generated and their trees keep original jitter', async () => {
+  const { parseForestBuffer } = await import('../src/client/features/forest-parse.js');
+  const item = { cx: -100, cy: 100, bz: 200, height: 10, species: 1, sizeJitter: 90, colorJitter: 42 };
+  const original = makeSyntheticTRE2({ seeds: [{ ...item, cx: 8000 }, item] });
+  const part = parseForestBuffer(makeSyntheticTRE2({ seeds: [item] }));
+  part.ids = new Uint32Array([1]);
+  const bins = [];
+  const options = { obstacleState: { roads: null, buildings: null }, onBin: bin => bins.push(bin) };
+  generateForestBins({ ...options, forestBuffer: original, cellKey: -100000 });
+  generateForestBins({ ...options, parsed: part, cellKey: -100000 });
+  generateForestBins({ ...options, parsed: part, cellKey: 123 });
+  assert.equal(bins.length, 2);
+  assert.deepEqual(bins[0], bins[1]);
+});

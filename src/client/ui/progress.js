@@ -47,7 +47,7 @@ export function createProgressTracker({ documentRef = (typeof document !== 'unde
     }
     container.style.display = 'block';
     container.textContent = '';
-    for (const { label, phase, current, total, done, errored } of tasks.values()) {
+    for (const { label, phase, current, total, done, errored, retry } of tasks.values()) {
       const row = documentRef.createElement('div');
       let suffix = '';
       if (errored) {
@@ -61,6 +61,14 @@ export function createProgressTracker({ documentRef = (typeof document !== 'unde
         suffix = ` (${current}/${total})`;
       }
       row.textContent = `${label}${suffix}`;
+      if (retry) {
+        const button = documentRef.createElement('button');
+        button.style.pointerEvents = 'auto';
+        button.textContent = 'Retry';
+        button.title = phase;
+        button.onclick = retry;
+        row.append(' ', button);
+      }
       container.appendChild(row);
     }
   }
@@ -132,16 +140,17 @@ export function createProgressTracker({ documentRef = (typeof document !== 'unde
     },
     /**
      * Marks a task as failed; the message replaces the phase label so the
-     * user sees why. Errored tasks also auto-remove after the standard delay.
+     * user sees why. Retryable tasks stay visible until the next attempt.
      */
-    error(id, message) {
+    error(id, message, retry) {
       const task = tasks.get(id);
       if (!task) return;
       task.errored = true;
+      task.retry = retry;
       task.phase = message ? String(message) : 'failed';
       render();
       notify();
-      scheduleRemoval(id);
+      if (!retry) scheduleRemoval(id);
     },
     /**
      * Returns a plain snapshot of current tasks for tests/debugging without
