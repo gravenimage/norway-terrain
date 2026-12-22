@@ -38,7 +38,7 @@ export function createTerrainMaterial(uniforms) {
     fragmentShader: terrainFragmentShader,
     extensions: { derivatives: true },
   });
-  material.defaultAttributeValues = { ...material.defaultAttributeValues, aRoadKind: [0] };
+    material.defaultAttributeValues = { ...material.defaultAttributeValues, aRoadKind: [0], aShore: [0] };
   return material;
 }
 

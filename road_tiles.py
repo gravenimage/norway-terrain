@@ -1,7 +1,7 @@
 """Build the main viewer's detailed road terrain, one tile at a time.
 
-Uses OSM way tags before any merging. Water in this viewer is a separate
-layer, so a stream or culvert can never lower the shared road surface.
+Uses OSM way tags before any merging. Optional mapped water shares the
+ground triangulation, with pavement and independent spans taking priority.
 """
 import argparse
 import json
@@ -141,9 +141,12 @@ def lines_for(seg, sample, tree):
     return np.concatenate(lines)
 
 
-def triangulate(lines, base):
+def triangulate(lines, base, water=None):
     """Node intersections before constrained triangulation, including the border."""
     square = shapely.box(0,0,SIZE,SIZE)
+    if water is not None:
+        shore, banks = water.constraints()
+        lines = np.concatenate([lines, shore])
     paths = shapely.linestrings(lines-base)
     crossing = ((lines<base) | (lines>base+SIZE)).any(axis=(1,2))
     paths[crossing] = shapely.intersection(paths[crossing],square)
@@ -153,6 +156,9 @@ def triangulate(lines, base):
     # eliminate duplicate vertices introduced by clipped, overlapping ways.
     v = np.linspace(0,SIZE,65)
     grid = np.stack(np.meshgrid(v,v),axis=-1).reshape(-1,2)
+    if water is not None:
+        banks -= base
+        grid = np.vstack([grid, banks[((banks > .001) & (banks < SIZE-.001)).all(axis=1)]])
     pts, inv = np.unique(np.rint(np.vstack([xy,grid])*1000), axis=0, return_inverse=True)
     inv = inv.ravel()[:len(xy)]
     edges = np.column_stack([inv[:-1],inv[1:]])[(ids[:-1]==ids[1:]) & (inv[:-1]!=inv[1:])]
@@ -249,7 +255,7 @@ def route_sections(seg, sample):
     return np.concatenate(routes)
 
 
-def ground_mesh(seg, base, sample, route):
+def ground_mesh(seg, base, sample, route, water=None):
     tree = cKDTree(seg[:,:,:2].mean(axis=1))
     lines = lines_for(seg, sample, tree)
     if len(route):
@@ -259,7 +265,7 @@ def ground_mesh(seg, base, sample, route):
         normal = route[:,:,3:5]-axis
         inset = normal*(2.65/np.linalg.norm(normal,axis=2))[:,:,None]
         lines = np.concatenate([lines,axis+inset,axis-inset])
-    pts, tri = triangulate(lines, base)
+    pts, tri = triangulate(lines, base, water)
     z = sample(pts)
     owner, t, dist = project(pts, seg, tree)
     near = seg[owner]
@@ -300,7 +306,10 @@ def ground_mesh(seg, base, sample, route):
     ctr = pts[tri].mean(axis=1)
     idx, _, distance = project(ctr, seg, tree)
     mat = np.where(distance <= seg[idx,0,7], seg[idx,0,8], 0)
-    return np.column_stack([pts,z]), tri, mat
+    xyz = np.column_stack([pts,z])
+    if water is not None:
+        water.imprint(xyz, tri, mat, mask)
+    return xyz, tri, mat
 
 
 def span_mesh(seg, base):
@@ -330,14 +339,16 @@ def span_mesh(seg, base):
     return points, faces, mats
 
 
-def build_tile(seg, base, sample, route=()):
+def build_tile(seg, base, sample, route=(), water=None):
     surface = seg[:,0,8] <= 5
     ground = np.concatenate([seg[surface],route]) if len(route) else seg[surface]
     if len(ground):
-        xyz, tri, mat = ground_mesh(ground, base, sample, route)
+        xyz, tri, mat = ground_mesh(ground, base, sample, route, water)
     else:
-        pts, tri = triangulate(np.empty((0,2,2)), base)
+        pts, tri = triangulate(np.empty((0,2,2)), base, water)
         xyz, mat = np.column_stack([pts,sample(pts)]), np.zeros(len(tri))
+        if water is not None:
+            water.imprint(xyz, tri, mat, [])
     spans, faces, kinds = span_mesh(seg[~surface],base)
     if faces:
         tri = np.vstack([tri, np.array(faces)+len(xyz)])
@@ -353,8 +364,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tile', type=int, nargs=2, action='append', metavar=('X','Y'))
     parser.add_argument('--routes', action='store_true')
+    parser.add_argument('--water', action='store_true', help='Build mapped lakes and roads together')
     parser.add_argument('--resume', action='store_true', help='Skip existing tiles from the same build')
     args = parser.parse_args()
+    out = ROOT/'lake-tiles' if args.water else OUT
     tiles = set(map(tuple,args.tile or []))
     priority = set()
     for trip in json.loads((ROOT/'trips.json').read_text(encoding='utf8')):
@@ -369,37 +382,52 @@ def main():
     with rasterio.Env(GDAL_CACHEMAX=48*1024**2), rasterio.open(ROOT/'rogaland_10m.tif') as ds:
         def sample(pts):
             return elevations(ds,pts)
-        seg = sections(ways,sample)
-        routes = route_sections(seg,sample)
+        water = None
+        if args.water:
+            from lake_tiles import Water, overview
+            print('Sampling mapped lake levels', flush=True)
+            water = Water.load(ROOT/'water_features.json', sample)
+            print(f'{len(water.polys)} mapped water polygons', flush=True)
+        seg = sections(ways,sample) if ways else np.empty((0,2,9))
+        routes = route_sections(seg,sample) if ways else seg
         route_tree = cKDTree(routes[:,:,:2].mean(axis=1))
         mid = seg[:,:,:2].mean(axis=1)
         tree = cKDTree(mid)
         if not tiles:
+            if water is not None:
+                tiles.update((int(p.parent.name), int(p.stem))
+                             for p in (ROOT/'tiles'/str(MAX_Z)).glob('*/*.png'))
             for dx in (-45,45):
                 for dy in (-45,45):
                     ij = tile_xy(mid+[dx,dy])
                     ij = ij[((ij>=0) & (ij<64)).all(axis=1)]
                     tiles.update(divmod(int(key),64) for key in np.unique(ij[:,0]*64+ij[:,1]))
-        OUT.mkdir(exist_ok=True)
+        out.mkdir(exist_ok=True)
         del ways
         for n,(x,y) in enumerate(sorted(tiles,key=lambda p:(p not in priority,p[1],p[0])),1):
-            target = OUT/f'{x}_{y}.bin'
+            target = out/f'{x}_{y}.bin'
             if args.resume and target.exists():
                 continue
             base = origin(x,y)
             idx = sorted(tree.query_ball_point(base+SIZE/2, SIZE/2+45, p=np.inf))
-            if not idx or not (0 <= x < 64 and 0 <= y < 64):
+            local = water.tile(base, SIZE) if water is not None else None
+            if local is not None and not len(local.polys):
+                local = None
+            if (not idx and local is None) or not (0 <= x < 64 and 0 <= y < 64):
                 continue
             selected = sorted(route_tree.query_ball_point(base+SIZE/2, SIZE/2+45, p=np.inf))
-            data = build_tile(seg[idx],base,sample,routes[selected])
+            data = build_tile(seg[idx],base,sample,routes[selected],local)
             target.with_suffix('.tmp').write_bytes(data)
             target.with_suffix('.tmp').replace(target)
             if n%20==0 or n==len(tiles):
                 print(f'{n}/{len(tiles)} tiles',flush=True)
-        manifest = dict(version=1,level=MAX_Z,size=SIZE,tiles=sorted(p.stem for p in OUT.glob('*.bin')))
-        tmp = OUT/'index.tmp'
+        if args.water:
+            print('Building water coverage pyramid',flush=True)
+            overview(ROOT, out, water, SIZE, MAX_Z, args.resume)
+        manifest = dict(version=1,level=MAX_Z,size=SIZE,tiles=sorted(p.stem for p in out.glob('*.bin')))
+        tmp = out/'index.tmp'
         tmp.write_text(json.dumps(manifest))
-        tmp.replace(OUT/'index.json')
+        tmp.replace(out/'index.json')
 
 
 if __name__ == '__main__':

@@ -3,7 +3,8 @@
 import fs from 'node:fs';
 import {parseSurface,sampleSurface} from '../src/client/terrain/road-surface.js';
 
-const {size,level,tiles}=JSON.parse(fs.readFileSync('road-tiles/index.json'));
+const folder=process.argv.includes('--water')?'lake-tiles':'road-tiles';
+const {size,level,tiles}=JSON.parse(fs.readFileSync(folder+'/index.json'));
 const available=new Set(tiles);
 const half=size*2**(level-1);
 const cache=new Map();
@@ -13,7 +14,7 @@ function sample(x,y) {
   const key=i+'_'+j;
   if (!cache.has(key)) {
     if (!available.has(key)) throw new Error('Unpublished route tile '+key);
-    const b=fs.readFileSync('road-tiles/'+key+'.bin');
+    const b=fs.readFileSync(folder+'/'+key+'.bin');
     if (cache.size>=4) cache.delete(cache.keys().next().value);
     cache.set(key,parseSurface(b.buffer.slice(b.byteOffset,b.byteOffset+b.length),size));
   }
@@ -48,7 +49,7 @@ for (const trip of JSON.parse(fs.readFileSync('trips.json'))) {
     if (prev!==undefined) maxGrade=Math.max(maxGrade,Math.abs(b.z-prev));
     prev=b.z;
     const kinds=hits.map(h=>h.kind);
-    if (!kinds.every(Boolean)) offRoad++;
+    if (!kinds.every(k=>k>=1 && k<=15)) offRoad++;
     else if (!kinds.every(k=>k===b.kind)) mixed++;
     results.push({s,kinds,range:Math.max(a.z,b.z,c.z)-Math.min(a.z,b.z,c.z)});
   }

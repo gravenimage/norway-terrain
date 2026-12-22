@@ -1,5 +1,6 @@
 /** Indexed, tile-local triangles shared by rendering, placement and Road Trip. */
 const CELLS = 96;
+export const WATER = 32;
 const cell = (p, size) => Math.max(0, Math.min(CELLS-1, Math.floor(p*CELLS/size)));
 
 export function parseSurface(buffer, size) {
@@ -17,7 +18,7 @@ export function parseSurface(buffer, size) {
     const cursor = pass ? starts.slice() : null;
     for (let i=0; i<m; i++) {
       const a=3*indices[3*i], b=3*indices[3*i+1], c=3*indices[3*i+2];
-      if (Math.max(a,b,c) >= xyz.length || kinds[i]>31) throw new Error('Bad road triangle');
+      if (Math.max(a,b,c) >= xyz.length || kinds[i]>WATER) throw new Error('Bad road triangle');
       const x0=cell(Math.min(xyz[a],xyz[b],xyz[c]),size);
       const x1=cell(Math.max(xyz[a],xyz[b],xyz[c]),size);
       const y0=cell(Math.min(xyz[a+1],xyz[b+1],xyz[c+1]),size);
@@ -54,8 +55,9 @@ export function sampleSurface(tile, x, y, driving=false) {
     const u=(dx*vy-dy*vx)/det, v=(dy*ux-dx*uy)/det;
     if (u < -1e-6 || v < -1e-6 || u+v > 1.000001) continue;
     const z=xyz[a+2]*(1-u-v)+xyz[b+2]*u+xyz[c+2]*v;
-    if (!driving || kind>5) return { z, kind };
-    if (!hit || kind) hit={ z, kind };
+    const surfaceKind = kinds[i]===WATER ? WATER : kind;
+    if (!driving || kind>5) return { z, kind:surfaceKind };
+    if (!hit || kind) hit={ z, kind:surfaceKind };
   }
   return hit;
 }

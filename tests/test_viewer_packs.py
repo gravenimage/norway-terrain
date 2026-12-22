@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import serve
 import viewer_packs
@@ -72,6 +73,16 @@ class ViewerPacksTest(unittest.TestCase):
                 self.assertEqual(second.getheader('Cache-Control'), 'no-cache')
                 self.assertEqual(second.read(), b'')
                 self.assertIs(client.sock, connection)
+                with tempfile.TemporaryDirectory() as tmp, patch.object(serve, 'ROOT', Path(tmp)):
+                    lake = Path(tmp) / 'lake-tiles'
+                    lake.mkdir()
+                    for expected in (None, 'lake-tiles/index.json'):
+                        if expected:
+                            (lake / 'index.json').write_text('{}')
+                        client.request('HEAD', '/tiles/meta.json')
+                        response = client.getresponse()
+                        self.assertEqual(response.getheader('X-Lake-Index'), expected)
+                        response.read()
                 for path, policy in [('/viewer.html', 'no-cache'),
                                      ('/src/client/init.js?rev=1', 'no-cache'),
                                      ('/src/client/workers/road-terrain-worker.js', 'no-cache'),

@@ -1,5 +1,5 @@
 import {readAsset} from '../core/load.js';
-import {sampleSurface} from './road-surface.js';
+import {sampleSurface,WATER} from './road-surface.js';
 
 const RANGE=1700, MAX_TILES=6;
 
@@ -33,10 +33,11 @@ export function createRoadTerrain({THREE,meta,indexPath,invalidate,makeWorker=()
       setTimeout(()=>{ if (wanted.some(j=>j.key===job.key)) pump(); },30100);
     } else if (wanted.some(j=>j.key===job.key)) {
       failed.delete(job.key);
-      const {positions,classes,faces,outline}=data.geometry;
+      const {positions,classes,shore,faces,outline}=data.geometry;
       const geometry=new THREE.BufferGeometry();
       geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
       geometry.setAttribute('aRoadKind',new THREE.BufferAttribute(classes,1));
+      geometry.setAttribute('aShore',new THREE.BufferAttribute(shore,1));
       geometry.setIndex(new THREE.BufferAttribute(faces,1));
       const edge=new THREE.BufferGeometry();
       edge.setAttribute('position',geometry.getAttribute('position'));
@@ -113,7 +114,7 @@ export function createRoadTerrain({THREE,meta,indexPath,invalidate,makeWorker=()
 
   // Drape in bounded batches. Retain original elevations only for cells
   // intersecting a detailed tile so eviction restores the grid data.
-  function drape(cell, attribute='iPos') {
+  function drape(cell, attribute='iPos', hideOnWater=false) {
     const attr=cell.mesh.geometry.getAttribute(attribute);
     let state=anchors.get(attr);
     if (state?.revision===revision && state.next===attr.count) return;
@@ -144,7 +145,9 @@ export function createRoadTerrain({THREE,meta,indexPath,invalidate,makeWorker=()
     for (;state.next<end;state.next++) {
       const i=state.next, p=3*i;
       const hit=sample(attr.array[p],attr.array[p+1]);
-      attr.array[p+2]=hit?.z ?? state.original[i];
+      // A coarse forest cell can straddle a newly resolved inlet. Keep the
+      // instance below ground until eviction restores its original elevation.
+      attr.array[p+2]=hideOnWater && hit?.kind===WATER ? -1000 : (hit?.z ?? state.original[i]);
       budget--;
     }
     if (end===attr.count) attr.needsUpdate=true;

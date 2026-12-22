@@ -303,7 +303,7 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
         const horizontal = Math.hypot(camera.position.x-c.cx, camera.position.y-c.cy);
         c.mesh.visible = camera.position.z < elevationMax * exag + canopyLodHi + c.maxH &&
           horizontal - c.radius < canopyLodHi && frustum.intersectsSphere(cellSphere);
-        if (c.mesh.visible) roadTerrain?.drape(c);
+        if (c.mesh.visible) roadTerrain?.drape(c,'iPos',true);
       }
       const now = performance.now();
       for (const { cells } of canopy.values()) {

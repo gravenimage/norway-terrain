@@ -41,7 +41,7 @@ import {
 import { createAmenitiesSystem } from './features/amenities.js';
 import { createBuildingSystem } from './features/buildings.js';
 import { createForestSystem } from './features/forest.js';
-import { createWaterSystem } from './features/water.js';
+import { createWaterSystem, resolveLakeIndex } from './features/water.js';
 import { createFaultSystem } from './overlays/faults.js';
 import { createGeologySystem } from './overlays/geology.js';
 import { attachIdentifyHandlers } from './overlays/identify.js';
@@ -170,8 +170,10 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   // the multi-second forest generation pass.
   let scheduleFrame;
   const invalidate = () => scheduleFrame?.();
+  const lakeIndex = await resolveLakeIndex(
+    metaResp.headers.get('X-Lake-Index') || meta.lakeIndex, window.location.search);
   const roadTerrain = createRoadTerrain({
-    THREE, meta, invalidate, indexPath: metaResp.headers.get('X-Road-Index') || meta.roadIndex,
+    THREE, meta, invalidate, indexPath: lakeIndex || metaResp.headers.get('X-Road-Index') || meta.roadIndex,
   });
   window.__viewer.roadTerrain = roadTerrain;
   const progressTracker = createProgressTracker({ onChange: invalidate });
@@ -310,7 +312,8 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   // ---------------- end inland water -----------------
   
   
-  const tileCache = createTileCache({ THREE, maxEntries: 400, maxConcurrent: 4, invalidate });
+  const tileCache = createTileCache({ THREE, maxEntries: 400, maxConcurrent: 4, invalidate,
+    lakeIndex });
   
   // ---------- shared geometry ----------
   const SEG = DEFAULT_SEGMENTS;
@@ -331,6 +334,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
     return createTerrainMaterial({
         uHeight:   { value: null },
         uDetailed: { value: false },
+        uMappedWater: { value: Boolean(lakeIndex) },
         uOriginXY: { value: new THREE.Vector2() },
         uTileSize: { value: 1 },
         uExag:     { value: 1.4 },
@@ -666,7 +670,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
     loadBuildings().then(loadAmenities);
   }
   startLocalScenery();
-  roads.then(loadWater);
+  if (!lakeIndex) roads.then(loadWater);
 
   scheduleFrame = startRenderLoop({
     onView: startLocalScenery,

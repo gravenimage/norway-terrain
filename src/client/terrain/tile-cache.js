@@ -8,10 +8,11 @@ import { tileKey, tileUrl } from './tile-pyramid.js';
  * Creates a height texture cache with a fixed maximum entry count to avoid unbounded GPU memory use.
  * Cache entries are keyed by tile pyramid coordinate and evicted by least-recent access when size exceeds maxEntries.
  */
-export function createTileCache({ THREE, maxEntries = 400, maxConcurrent = Infinity, invalidate = () => {} }) {
+export function createTileCache({ THREE, maxEntries = 400, maxConcurrent = Infinity, invalidate = () => {}, lakeIndex }) {
   const tileCache = new Map();
   const MAX_CACHE = maxEntries;
   const loader = new THREE.TextureLoader();
+  const mapped = lakeIndex && new URL(lakeIndex, document.baseURI);
   let active = 0;
   const pending = new Map();
 
@@ -30,7 +31,7 @@ export function createTileCache({ THREE, maxEntries = 400, maxConcurrent = Infin
     t = { tex: null, lastUsed: performance.now(), loading: true, missing: false };
     tileCache.set(k, t);
     t.z = z;
-    t.url = tileUrl(z, x, y);
+    t.url = mapped ? new URL(k + '.png', mapped).href : tileUrl(z, x, y);
     t.attempts = 0;
     if (maxConcurrent === Infinity) start(k, t);
     else {

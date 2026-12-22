@@ -1,7 +1,8 @@
 /** Check all published terrain seams without holding the regional mesh in memory. */
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-const {tiles,size}=JSON.parse(fs.readFileSync('road-tiles/index.json'));
+const folder=process.argv.includes('--water')?'lake-tiles':'road-tiles';
+const {tiles,size}=JSON.parse(fs.readFileSync(folder+'/index.json'));
 const pending=new Map();
 let worst=0, tested=0, unmatched=0, triangles=0;
 
@@ -25,7 +26,7 @@ function compare(a,b) {
 
 for (const key of tiles) {
   const [x,y]=key.split('_').map(Number);
-  const b=fs.readFileSync('road-tiles/'+key+'.bin');
+  const b=fs.readFileSync(folder+'/'+key+'.bin');
   const n=b.readUInt32LE(4),m=b.readUInt32LE(8);
   assert.equal(b.length,12+12*n+13*m);
   const xyz=new Float32Array(b.buffer,b.byteOffset+12,3*n);

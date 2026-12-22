@@ -3,7 +3,8 @@
 A browser-based, real-time 3D renderer of the topography of Rogaland in
 south-western Norway, built on a 10-metre digital elevation model from
 Kartverket plus OpenStreetMap roads/buildings/boundaries and ESA WorldCover
-forest+water layers.
+forest and water layers. The main viewer can also use mapped lake shores
+and level water surfaces [built locally](#mapped-lakes-in-the-main-viewer).
 
 <table>
   <tr>
@@ -238,6 +239,50 @@ widths, which can overlap at junctions and divided roads. Run
 from the start of each route. The optional
 `node --test tests-js/road-render.test.mjs` uses Playwright to render a
 single Fv450 tile at 96 × 96 pixels.
+
+## Mapped lakes in the main viewer
+
+Build the optional combined road and water cache from the same DEM and
+`osm_raw.json` used for roads above. Run the first command only if
+`water_features.json` is missing. The second command runs offline in
+one process and can take several minutes.
+
+```bash
+uv run --with numpy --with shapely --with pyproj --with requests python water_fetch.py
+uv run --with numpy --with rasterio --with "shapely>=2.1" --with scipy --with triangle --with pyproj python road_tiles.py --water
+npm run test:lakes
+```
+
+The build writes `lake-tiles/` and publishes its index last. Use
+`--resume` to continue an interrupted build with unchanged inputs.
+Reload `viewer.html`. The server advertises the cache with `X-Lake-Index`.
+On an older running server, use `viewer.html?water=mapped` until its next
+restart. Use `viewer.html?water=grid` to compare the original water layer.
+For static hosting, copy the whole directory
+and set `lakeIndex` in `tiles/meta.json` to `"lake-tiles/index.json"`.
+Without this index the viewer uses the original terrain and `water.bin`.
+
+* Nearby RDT1 meshes use material 32 for inland water. Mapped edges and
+  island rings constrain the same triangulation as roads. Land and water
+  share the bank vertices. Additional samples on both sides of the edge
+  control the transition to lighter shallows and grass or rock.
+* Each lake polygon gets one water level estimated from interior DEM
+  samples across its full extent. River polygons follow the local grade.
+  Pavement takes priority where mapping overlaps. Bridges retain their
+  independent decks.
+* At distance the regular terrain shows filtered water coverage. Each local
+  Mapbox height has a high byte of 1, so the generated PNGs reuse red for
+  coverage and retain the lower height bytes in green and blue. The original
+  `tiles/` files stay intact. This avoids loading the separate regional
+  water mesh or adding another texture request per tile.
+* Coverage depends on the OSM extract. Polygons below 2,500 m², lake
+  elevations at or below 1 m, and line-only streams are omitted. The
+  existing sea plane still covers coastal water.
+
+The lake tests require the complete cache and Playwright Chromium. They
+check the two saved drives, shared tile edges and a small WebGL render
+of Mosvatnet in Stavanger, including its island. The Python tests use
+synthetic data and can run independently of the cache.
 
 ## TIN wireframe viewer (experimental)
 

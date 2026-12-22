@@ -54,6 +54,8 @@ class ViewerHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header("X-Forest-Index", index)
             if (ROOT / "road-tiles/index.json").is_file():
                 self.send_header("X-Road-Index", "road-tiles/index.json")
+            if (ROOT / "lake-tiles/index.json").is_file():
+                self.send_header("X-Lake-Index", "lake-tiles/index.json")
         super().end_headers()
 
 

@@ -1,6 +1,7 @@
 /**
  * @file Shader string templates for terrain height sampling, elevation coloring, geology overlays, contours, roads, and fog.
  */
+import { heightDecoderGLSL } from '../terrain/height-contract.js';
 
 /**
  * Vertex shader for terrain tiles that decodes height texture samples into exaggerated world positions.
@@ -12,6 +13,8 @@ export const vertexShader = String.raw`
 uniform sampler2D uHeight;
 uniform bool uDetailed;
 attribute float aRoadKind;
+attribute float aShore;
+varying float vShore;
 varying float vRoadKind;
 uniform vec2 uOriginXY;
 uniform float uTileSize;
@@ -21,9 +24,10 @@ uniform vec2 uUVOffset;
 varying vec3 vWorld;
 varying vec2 vUv;
 varying float vH;
-float decode(vec3 c){ return -10000.0 + (c.r*255.0*65536.0 + c.g*255.0*256.0 + c.b*255.0)*0.1; }
+${heightDecoderGLSL}
 void main(){
   vRoadKind = uDetailed ? aRoadKind : 0.0;
+  vShore = uDetailed ? aShore : 0.0;
   vUv = uDetailed ? position.xy / uTileSize : uv;
   vec2 sUv = uUVOffset + vUv * uUVScale;
   vec2 tuv = vec2(sUv.x, 1.0 - sUv.y);
@@ -45,6 +49,7 @@ export const fragmentShader = String.raw`
 precision highp float;
 uniform bool uDetailed;
 varying float vRoadKind;
+varying float vShore;
 #include <common>
 #include <logdepthbuf_pars_fragment>
 uniform sampler2D uHeight;
@@ -89,7 +94,7 @@ uniform float uRoadReady;         // 0 until osm.bin is parsed and textures uplo
 varying vec3 vWorld;
 varying vec2 vUv;
 varying float vH;
-float decode(vec3 c){ return -10000.0 + (c.r*255.0*65536.0 + c.g*255.0*256.0 + c.b*255.0)*0.1; }
+${heightDecoderGLSL}
 float sampleH(vec2 uv){
   vec2 sUv = uUVOffset + uv * uUVScale;
   vec2 tuv = vec2(sUv.x, 1.0 - sUv.y);
@@ -208,9 +213,28 @@ void main(){
     float a = max(lineA * 0.55, boldA * 0.9) * uContourOpacity * landMask;
     col = mix(col, lineCol, a);
   }
+  // Near water shares the bank's edge. Distant coverage follows the
+  // current height tile (including the ancestor during refinement).
+  bool lake = vRoadKind > 31.5;
+  float coverage = lake ? 1.0 : 0.0;
+  if (!uDetailed && uMappedWater) {
+    vec2 uv = uUVOffset + vUv * uUVScale;
+    float mask = texture2D(uHeight, vec2(uv.x, 1.0-uv.y)).r;
+    coverage = smoothstep(0.28, 0.72, mask);
+  }
+  if (vRoadKind < 0.5) {
+    vec3 bank = mix(vec3(0.27,0.31,0.16),rockLo,rockMix);
+    col = mix(col, bank * (0.40 + 0.70 * diff), 0.34*vShore*vShore);
+  }
+  if (coverage > 0.0) {
+    float tint = clamp(vH/200.0,0.0,1.0);
+    vec3 water = mix(vec3(0.06,0.20,0.36),vec3(0.18,0.42,0.55),tint);
+    water += vec3(0.035,0.085,0.065) * vShore;
+    col = mix(col, water * (0.55 + 0.45 * max(normalize(uSun).z,0.0)), coverage);
+  }
   // --- roads (shader overlay; spatial-grid lookup of nearest OSM segment) ---
-  if (uDetailed && vRoadKind > 5.5 && uRoadShow < 0.5) discard;
-  if (uRoadShow > 0.5 && (uDetailed ? vRoadKind > 0.5 : uRoadReady > 0.5)) {
+  if (!lake && uDetailed && vRoadKind > 5.5 && uRoadShow < 0.5) discard;
+  if (!lake && uRoadShow > 0.5 && (uDetailed ? vRoadKind > 0.5 : uRoadReady > 0.5)) {
     vec2 p = vWorld.xy;
     vec2 cf = (p - uRoadOrigin) / uRoadCell;
     vec2 cellF = floor(cf);

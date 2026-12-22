@@ -8,6 +8,22 @@ export const WATER_CONTRACT = Object.freeze({
   indexType: 'uint16',
 });
 
+/** Older and static servers cannot advertise a new cache through response
+ * headers. Only probe on an explicit preview, never during ordinary startup. */
+export async function resolveLakeIndex(advertised, search) {
+  const mode = new URLSearchParams(search).get('water');
+  if (mode === 'grid') return null;
+  if (advertised || mode !== 'mapped') return advertised;
+  const path = 'lake-tiles/index.json';
+  try {
+    const data = await readAsset(path, 'json');
+    if (data.version === 1 && data.tiles?.length) return path;
+  } catch (error) {
+    console.warn('Mapped water preview unavailable, using grid water', error);
+  }
+  return null;
+}
+
 /**
  * Parse the WATR water mesh binary without depending on THREE.
  * Layout is magic WATR, uint32 version, uint32 cell count, then per cell:

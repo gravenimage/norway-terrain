@@ -5,6 +5,7 @@
  * surface exactly. The fragment shader emits a single bright colour without lighting or fog so the lines stay
  * legible at any distance.
  */
+import { heightDecoderGLSL } from '../terrain/height-contract.js';
 
 /**
  * Vertex shader for tile-edge outlines. Expects the same uHeight / uOriginXY / uTileSize / uExag /
@@ -21,7 +22,7 @@ uniform float uTileSize;
 uniform float uExag;
 uniform vec2 uUVScale;
 uniform vec2 uUVOffset;
-float decode(vec3 c){ return -10000.0 + (c.r*255.0*65536.0 + c.g*255.0*256.0 + c.b*255.0)*0.1; }
+${heightDecoderGLSL}
 void main(){
   vec2 sUv = uUVOffset + uv * uUVScale;
   vec2 tuv = vec2(sUv.x, 1.0 - sUv.y);

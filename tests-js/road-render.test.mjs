@@ -2,8 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {createServer} from 'node:http';
-import {chromium} from 'playwright';
+import {terrainPage} from './terrain-page.mjs';
 
 test('the worker installs a real Fv450 mesh and the terrain shader draws asphalt',async t=>{
   const source=await readFile('byrkjedal.bin');
@@ -12,34 +11,7 @@ test('the worker installs a real Fv450 mesh and the terrain shader draws asphalt
   while(route[i+3]<10310) i+=4;
   const x=route[i],y=route[i+1];
   const size=4062.5, tx=Math.floor(32+x/size),ty=Math.floor(32-y/size);
-  const key=tx+'_'+ty;
-  const server=createServer(async(req,res)=>{
-    if (req.url==='/') {
-      res.setHeader('Content-Type','text/html');
-      return res.end('<script type="importmap">{"imports":{"three":"/vendor/three-0.160.0/build/three.module.min.js"}}</script>');
-    }
-    if (req.url==='/road-tiles/index.json') {
-      return res.end(JSON.stringify({version:1,size,level:6,tiles:[key]}));
-    }
-    if (req.url==='/favicon.ico') { res.writeHead(204); return res.end(); }
-    if (/^\/(src\/client|vendor)\/[\w.\/-]+\.js$/.test(req.url) && !req.url.includes('..')) {
-      res.setHeader('Content-Type','text/javascript');
-    } else if (req.url!=='/road-tiles/'+key+'.bin') {
-      res.writeHead(404);
-      return res.end();
-    }
-    try { res.end(await readFile(req.url.slice(1))); }
-    catch { res.writeHead(404); res.end(); }
-  });
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  t.after(()=>server.close());
-  const browser=await chromium.launch({args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
-  t.after(()=>browser.close());
-  const page=await browser.newPage({viewport:{width:96,height:96}});
-  const errors=[];
-  page.on('pageerror',e=>errors.push(e.message));
-  page.on('console',m=>{if(m.type()==='error')errors.push(m.text());});
-  await page.goto('http://127.0.0.1:'+server.address().port);
+  const {page,errors}=await terrainPage(t,tx,ty,size,'road-tiles');
   const result=await page.evaluate(async({x,y,tx,ty,size})=>{
     const THREE=await import('three');
     const {createRoadTerrain}=await import('/src/client/terrain/road-terrain.js');

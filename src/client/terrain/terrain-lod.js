@@ -153,7 +153,9 @@ export function createTerrainLodRenderer({
       const ax = x - (tx << dz);
       const ay = y - (ty << dz);
       u.uUVScale.value.set(span, span);
-      u.uUVOffset.value.set(ax * span, ay * span);
+      // Tile rows grow southwards while geometry UVs grow northwards.
+      // Select the corresponding region of the parent's water mask and heights.
+      u.uUVOffset.value.set(ax * span, 1 - (ay + 1) * span);
     }
     drawn++;
   }
