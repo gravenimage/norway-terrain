@@ -1,9 +1,9 @@
 /** Resident forest worker. Keep the obstacle snapshot and a small seed cache.
  * Only the main thread queues work so camera changes supersede old requests. */
-import { generateForestBins } from '../features/forest-generate.js';
+import { generateForestBins } from '../features/forest-generate.js?v=2';
 import { parseForestBuffer } from '../features/forest-parse.js';
 import { readAsset } from '../core/load.js';
-import { FWR_READY, FWS_INIT, FWS_GENERATE, FWR_BIN, FWR_ERROR } from '../features/forest-protocol.js';
+import { FWR_READY, FWS_INIT, FWS_GENERATE, FWR_BIN, FWR_ERROR } from '../features/forest-protocol.js?v=2';
 
 let obstacles, base;
 const packs = new Map();

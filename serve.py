@@ -43,7 +43,13 @@ class ViewerHandler(http.server.SimpleHTTPRequestHandler):
 
     def end_headers(self):
         index = self.forest_index
-        if getattr(self, "path", "").split("?", 1)[0] == "/tiles/meta.json":
+        path = getattr(self, "path", "").split("?", 1)[0]
+        # Chrome's heuristic freshness can otherwise mix a new viewer.html
+        # with old module imports. Allow conditional GETs for unchanged files.
+        if (path == "/" or path.endswith((".html", ".json", ".css"))
+                or (path.startswith("/src/") and path.endswith((".js", ".mjs")))):
+            self.send_header("Cache-Control", "no-cache")
+        if path == "/tiles/meta.json":
             if index:
                 self.send_header("X-Forest-Index", index)
             if (ROOT / "road-tiles/index.json").is_file():

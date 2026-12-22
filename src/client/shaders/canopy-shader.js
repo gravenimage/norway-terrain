@@ -76,6 +76,15 @@ float fbm(vec2 p){
 
 void main(){
   #include <logdepthbuf_fragment>
+  // The coarse canopy is a raised sheet. At oblique angles it obscures
+  // nearby roads and houses even outside their vertical footprints. Keep
+  // the foreground clear while tree cells load or their worker is offline.
+  float distanceM = length(vWorld - cameraPosition);
+  float fallback = smoothstep(500.0, 900.0, distanceM);
+  float aIn = mix(fallback, smoothstep(uFadeNear, uFadeFar, distanceM), uDetailReady);
+  float aOut = 1.0 - smoothstep(uRangeNear, uRangeFar, vDist);
+  float alpha = aIn * aOut;
+  if (alpha < 0.01) discard;
   if (roadFootprintHalfWidth(vWorld.xy, 0.5) >= 0.0) discard;
   vec3 N = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
   float n1 = fbm(vWorld.xy * 0.013);
@@ -94,9 +103,5 @@ void main(){
   vec3 col = base * (0.40 + 0.65 * NdL);
   float dist = vDist;
   ${fogBlendGLSL}
-  float aIn = mix(1.0, smoothstep(uFadeNear, uFadeFar, length(vWorld - cameraPosition)), uDetailReady);
-  float aOut = 1.0 - smoothstep(uRangeNear, uRangeFar, vDist);
-  float alpha = aIn * aOut;
-  if (alpha < 0.01) discard;
   gl_FragColor = vec4(col, alpha);
 }`;

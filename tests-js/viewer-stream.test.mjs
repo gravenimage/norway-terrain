@@ -31,7 +31,7 @@ test('stream scenery across route changes, recover failures and defer geology', 
     let refused = false;
     window.Worker = class extends NativeWorker {
       constructor(url, options) {
-        if (!refused && String(url).endsWith('forest-worker.js')) {
+        if (!refused && new URL(url, location.href).pathname.endsWith('/forest-worker.js')) {
           refused = true;
           throw new Error('Simulated worker startup failure');
         }

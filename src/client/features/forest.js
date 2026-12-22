@@ -10,7 +10,7 @@ import {
 import { computeFadeRange } from '../core/lod-fade.js';
 import { nearbyCells, trimCells } from './forest-stream.js';
 import { readAsset } from '../core/load.js';
-import { FWR_BIN, FWR_ERROR, FWR_READY, FWS_GENERATE, FWS_INIT } from './forest-protocol.js';
+import { FWR_BIN, FWR_ERROR, FWR_READY, FWS_GENERATE, FWS_INIT } from './forest-protocol.js?v=2';
 
 const NULL_PROGRESS = {
   start() {}, update() {}, finish() {}, error() {},
@@ -131,11 +131,13 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
     progress.start('trees', 'Nearby trees');
     report();
     try {
-      const active = worker = new Worker(new URL('../workers/forest-worker.js', import.meta.url), { type: 'module' });
+      // The old worker expected a single regional seed buffer. Give the
+      // cell-streaming protocol its own URL, including inside the worker.
+      const active = worker = new Worker(new URL('../workers/forest-worker.js?v=2', import.meta.url), { type: 'module' });
       deadline = setTimeout(() => failWorker(new Error('Worker startup timed out')), 15000);
       active.onerror = event => {
         event.preventDefault();
-        if (active === worker) failWorker(new Error(event.message));
+        if (active === worker) failWorker(new Error(event.message || 'Could not load the tree worker or its imports'));
       };
       active.onmessage = async ({ data }) => {
         if (active !== worker) return;
@@ -315,7 +317,7 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
           if (!c.mesh.visible) continue;
           roadTerrain?.drape(c,'position');
           // Canopy bins use absolute UTM boundaries, tree bins are relative to world centre.
-          // Retain near cover until every overlapping requested tree cell has arrived.
+          // Blend from distant fallback cover once overlapping tree cells arrive.
           let ready = initialized;
           if (dist - cellSphere.radius < canopyLodHi) {
             for (const job of wanted.values()) {

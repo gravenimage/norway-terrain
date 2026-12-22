@@ -43,7 +43,7 @@ test('the worker installs a real Fv450 mesh and the terrain shader draws asphalt
   const result=await page.evaluate(async({x,y,tx,ty,size})=>{
     const THREE=await import('three');
     const {createRoadTerrain}=await import('/src/client/terrain/road-terrain.js');
-    const {createTerrainMaterial}=await import('/src/client/rendering/material-factory.js');
+    const {createTerrainMaterial,createCanopyMaterial}=await import('/src/client/rendering/material-factory.js');
     const {createSharedRoadUniforms}=await import('/src/client/rendering/uniform-bundles.js');
     const pos={x,y,z:300};
     const detail=await new Promise((resolve,reject)=>{
@@ -58,7 +58,7 @@ test('the worker installs a real Fv450 mesh and the terrain shader draws asphalt
     });
     const renderer=new THREE.WebGLRenderer({logarithmicDepthBuffer:true});
     renderer.setSize(96,96);
-    const camera=new THREE.OrthographicCamera(-12,12,12,-12,1,1000);
+    const camera=new THREE.OrthographicCamera(-12,12,12,-12,1,2500);
     camera.position.set(x,y,600);
     const uniforms={
       ...createSharedRoadUniforms(THREE),uDetailed:{value:true},
@@ -78,14 +78,29 @@ test('the worker installs a real Fv450 mesh and the terrain shader draws asphalt
       return [...pixel];
     }
     const road=draw(1),ground=draw(0);
+    // Simulate a failed tree worker with a canopy polygon above the
+    // asphalt and the road mask unavailable. Only distant cover should draw.
+    const canopy=new THREE.Mesh(
+      new THREE.PlaneGeometry(24,24).translate(x,y,detail.sample(x,y,true).z+10),
+      createCanopyMaterial({...uniforms,uDetailReady:{value:0},uExtraLift:{value:0},
+        uFadeNear:{value:1200},uFadeFar:{value:1800},
+        uRangeNear:{value:25000},uRangeFar:{value:30000}}));
+    scene.add(canopy);
+    const near=draw(1);
+    camera.position.z=1300;
+    const far=draw(1);
+    scene.remove(canopy);
+    const farRoad=draw(1);
     mesh.geometry=new THREE.PlaneGeometry(1,1,2,2);
     uniforms.uDetailed.value=false;
     draw(1);
-    return {road,ground,kind:detail.sample(x,y,true).kind,glError:gl.getError()};
+    return {road,ground,near,far,farRoad,kind:detail.sample(x,y,true).kind,glError:gl.getError()};
   },{x,y,tx,ty,size});
   assert.deepEqual(errors,[]);
   assert.equal(result.glError,0);
   assert.equal(result.kind,3);
   assert.ok(result.road[0]>0);
   assert.notDeepEqual(result.road,result.ground);
+  assert.deepEqual(result.near,result.road,'fallback canopy obscures the nearby road');
+  assert.notDeepEqual(result.far,result.farRoad,'distant forest cover should remain visible');
 });

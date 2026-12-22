@@ -59,6 +59,7 @@ class ViewerPacksTest(unittest.TestCase):
                 client.request('GET', '/tiles/meta.json')
                 first = client.getresponse()
                 self.assertEqual(first.version, 11)
+                self.assertEqual(first.getheader('Cache-Control'), 'no-cache')
                 self.assertEqual(first.getheader('X-Forest-Index'), Handler.forest_index)
                 self.assertIn('tileSize', json.loads(first.read()))
                 connection = client.sock
@@ -68,8 +69,18 @@ class ViewerPacksTest(unittest.TestCase):
                 })
                 second = client.getresponse()
                 self.assertEqual(second.status, 304)
+                self.assertEqual(second.getheader('Cache-Control'), 'no-cache')
                 self.assertEqual(second.read(), b'')
                 self.assertIs(client.sock, connection)
+                for path, policy in [('/viewer.html', 'no-cache'),
+                                     ('/src/client/init.js?rev=1', 'no-cache'),
+                                     ('/src/client/workers/road-terrain-worker.js', 'no-cache'),
+                                     ('/e39.bin', None)]:
+                    client.request('HEAD', path)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.getheader('Cache-Control'), policy)
+                    response.read()
             finally:
                 client.close()
                 server.shutdown()
