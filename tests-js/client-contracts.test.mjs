@@ -495,6 +495,48 @@ test('tile cache module exports createTileCache with LRU eviction and getTile', 
   assert.match(source, /TextureLoader/);
 });
 
+test('ridge pass caps resolution, reuses slots and releases borrowed tiles', async () => {
+  const THREE = await import('../vendor/three-0.160.0/build/three.module.min.js');
+  const { createRidgeInk } = await import('../src/client/rendering/ridge-ink.js');
+  const camera = new THREE.PerspectiveCamera(55, 2, 50, 100000);
+  const previous = {};
+  let target = previous;
+  const draws = [];
+  const renderer = {
+    capabilities: { isWebGL2: true },
+    domElement: { width: 3840, height: 2160 },
+    getRenderTarget: () => target,
+    setRenderTarget: next => { target = next; },
+    render(scene) {
+      const active = scene.children.filter(m => m.visible);
+      draws.push({ size: [target.width, target.height], active, geometry: active[0].geometry });
+    },
+  };
+  const ridges = createRidgeInk(THREE, renderer);
+  const tile = () => ({ geometry: new THREE.BufferGeometry(), material: { uniforms: {} } });
+  const a = tile(), b = tile();
+  ridges.prepare(camera, [a, b], true);
+  assert.deepEqual(draws[0].size, [1440, 810]);
+  assert.equal(draws[0].active.length, 2);
+  assert.equal(draws[0].geometry, a.geometry);
+  assert.equal(target, previous);
+  for (const slot of draws[0].active) {
+    assert.equal(slot.geometry, null);
+    assert.equal(slot.material.uniforms, null);
+  }
+  renderer.domElement = { width: 360, height: 640 };
+  ridges.prepare(camera, [b], true);
+  assert.deepEqual(draws[1].size, [360, 640]);
+  assert.equal(draws[1].active.length, 1);
+  assert.equal(draws[1].active[0], draws[0].active[0]);
+  assert.equal(draws[1].geometry, b.geometry);
+  ridges.prepare(camera, [a], false);
+  assert.equal(ridges.uniforms.uRidgeViewport.value.w, 0);
+  renderer.capabilities.isWebGL2 = false;
+  ridges.prepare(camera, [a], true);
+  assert.equal(draws.length, 2);
+});
+
 test('terrain mesh pool module exports createTerrainMeshPool with acquire/recycleAll/setGeometry', async () => {
   const source = await readFile(new URL('../src/client/terrain/terrain-mesh-pool.js', import.meta.url), 'utf8');
   assert.match(source, /export function createTerrainMeshPool/);

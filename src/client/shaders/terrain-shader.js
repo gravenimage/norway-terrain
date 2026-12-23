@@ -75,6 +75,8 @@ uniform float uQuatPalN;
 uniform vec4 uGeoBBox;        // xMin, yMin, xMax-xMin, yMax-yMin (centred world)
 uniform float uGeoOpacity;
 uniform float uHillsideInk;
+uniform sampler2D uRidgeDepth;
+uniform vec4 uRidgeViewport;
 // ----- contour uniforms (shared across all terrain materials) -----
 uniform float uContourShow;       // 0 or 1
 uniform float uContourInterval;   // metres (real world)
@@ -156,13 +158,33 @@ vec2 penStrokes(vec3 p, vec2 pixelWidth) {
   return line * pressure * (1.0 - smoothstep(0.23, 0.46, pixelWidth));
 }
 
-vec3 inkHillside(vec3 color, vec3 normal, float light, float slope) {
+// A convex crest is closer than the midpoint of the depths on either side.
+// Opposing pairs cancel a constant slope and keep the line on the near face.
+float ridgeLine() {
+  if (uRidgeViewport.w == 0.0) return 0.0;
+  vec2 uv = gl_FragCoord.xy * uRidgeViewport.xy;
+  vec2 dx = vec2(uRidgeViewport.w * uRidgeViewport.x / uRidgeViewport.y, 0.0);
+  vec2 dy = vec2(0.0, uRidgeViewport.w);
+  float here = texture2D(uRidgeDepth, uv).r;
+  float across = texture2D(uRidgeDepth, uv - dx).r + texture2D(uRidgeDepth, uv + dx).r;
+  float along = texture2D(uRidgeDepth, uv - dy).r + texture2D(uRidgeDepth, uv + dy).r;
+  float crest = (max(across, along) - 2.0 * here) * uRidgeViewport.z;
+  float line = 0.44 * smoothstep(0.75, 2.8, crest) + 0.56 * smoothstep(3.0, 11.0, crest);
+  // A second, lighter nib width just inside the skyline. Clear depth is 1.
+  float sky = step(1.0, texture2D(uRidgeDepth, uv + 2.0 * dy).r);
+  return max(line, 0.68 * sky);
+}
+
+vec3 inkHillside(vec3 color, vec3 normal, float light, float slope, bool land) {
   vec3 eye = normalize(cameraPosition - vWorld);
   vec3 dx = dFdx(vWorld), dy = dFdy(vWorld);
   // Project out depth so a change of facet doesn't change the drawing scale.
   float metresPerPixel = max(length(cross(dx, eye)), 0.01);
+  if (!land) return color;
+  vec3 pigment = vec3(0.016, 0.022, 0.038);
+  float ridge = min(1.0, 1.22 * uHillsideInk) * ridgeLine();
   float amount = uHillsideInk * smoothstep(0.14, 0.47, slope);
-  if (amount <= 0.0 || vRoadKind > 0.5 || vH < 1.0) return color;
+  if (amount <= 0.0) return mix(color, pigment, ridge);
 
   // Cross-fade fixed world-space spacings as we zoom. Continuous scaling
   // would make lines slide along the ground during a drive.
@@ -175,7 +197,7 @@ vec3 inkHillside(vec3 color, vec3 normal, float light, float slope) {
   float hatch = mix(strokes.x, strokes.y, smoothstep(-0.23, 0.23, abs(normal.x) - abs(normal.y)));
   float rim = 1.0 - smoothstep(0.03, 0.26, abs(dot(normal, eye)));
   float ink = max(rim, hatch * (1.0 - 0.22 * light));
-  return mix(color, vec3(0.028, 0.036, 0.055), amount * ink);
+  return mix(color, pigment, max(ridge, amount * ink));
 }
 
 void main(){
@@ -221,10 +243,20 @@ void main(){
   float snowF = snowAlt * snowSlope;
   base = mix(base, snow, snowF);
 
+  // Near water shares the bank's edge. Distant coverage follows the
+  // current height tile (including the ancestor during refinement).
+  bool lake = vRoadKind > 31.5;
+  float coverage = lake ? 1.0 : 0.0;
+  if (!uDetailed && uMappedWater) {
+    vec2 uv = uUVOffset + vUv * uUVScale;
+    float mask = texture2D(uHeight, vec2(uv.x, 1.0-uv.y)).r;
+    coverage = smoothstep(0.28, 0.72, mask);
+  }
   if (havg < 1.0) base = vec3(0.10, 0.18, 0.28);
   vec3 col = base * (0.40 + 0.70 * diff);
   if (uHillsideInk > 0.0 && uBedShow < 0.5 && uQuatShow < 0.5) {
-    col = inkHillside(col, N, diff, slope);
+    bool land = vRoadKind < 0.5 && coverage == 0.0 && havg >= 1.0 && vH >= 1.0;
+    col = inkHillside(col, N, diff, slope, land);
   }
   // --- geology overlay (raster-textured, no separate mesh, no pokethrough) ---
   if (uBedShow > 0.5) {
@@ -256,15 +288,6 @@ void main(){
     vec3 lineCol = mix(uContourColor, uContourBoldColor, isBold);
     float a = max(lineA * 0.55, boldA * 0.9) * uContourOpacity * landMask;
     col = mix(col, lineCol, a);
-  }
-  // Near water shares the bank's edge. Distant coverage follows the
-  // current height tile (including the ancestor during refinement).
-  bool lake = vRoadKind > 31.5;
-  float coverage = lake ? 1.0 : 0.0;
-  if (!uDetailed && uMappedWater) {
-    vec2 uv = uUVOffset + vUv * uUVScale;
-    float mask = texture2D(uHeight, vec2(uv.x, 1.0-uv.y)).r;
-    coverage = smoothstep(0.28, 0.72, mask);
   }
   if (vRoadKind < 0.5) {
     vec3 bank = mix(vec3(0.27,0.31,0.16),rockLo,rockMix);

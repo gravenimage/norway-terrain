@@ -20,7 +20,7 @@ function debugFlagEnabled() {
  * Starts the on-demand render loop that advances controls, visibility, cache maintenance, and presentation in a stable order.
  * The loop only orchestrates shared controls, camera, renderer, scene, terrain, systems, cache, and compass references; their lifetimes remain owned by the caller.
  */
-export function startRenderLoop({ onView, controls, camera, culler, terrain, systems, getBldRange, tileCache, renderer, scene, compass }) {
+export function startRenderLoop({ onView, controls, camera, culler, terrain, systems, getBldRange, tileCache, renderer, scene, compass, prepareRidges }) {
   let last = performance.now(), frames = 0;
   let lastFrameTime = performance.now();
   let scheduled = false;
@@ -79,7 +79,10 @@ export function startRenderLoop({ onView, controls, camera, culler, terrain, sys
     timed('buildings', () => systems.buildings.cull({ camera, frustum: culler.frustum, rangeMetres: getBldRange() }));
     timed('forest', () => systems.forest.cull({ camera, frustum: culler.frustum }));
     tileCache.evict();
-    timed('render', () => renderer.render(scene, camera));
+    timed('render', () => {
+      prepareRidges?.();
+      renderer.render(scene, camera);
+    });
     timed('compass', () => compass.render());
 
     frames++;

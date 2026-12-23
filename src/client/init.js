@@ -32,6 +32,7 @@ import { createFrustumCuller } from './rendering/frustum-culler.js';
 import { createTerrainLodRenderer } from './terrain/terrain-lod.js';
 import { createRoadTerrain } from './terrain/road-terrain.js';
 import { startRenderLoop } from './rendering/render-loop.js';
+import { createRidgeInk } from './rendering/ridge-ink.js';
 import {
   createBuildingMaterial,
   createTerrainMaterial,
@@ -327,6 +328,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   // Shared contour uniforms — same sharing pattern as geology.
   const contourUniforms = createSharedContourUniforms(THREE);
   const hillsideInk = { value: appState.get('ink') };
+  const ridges = createRidgeInk(THREE, renderer);
   
   /**
    * Creates one terrain material with per-tile uniforms plus shared overlay uniforms by reference. Overlay uniforms are mutated in place elsewhere so every material observes the same geology, contour, and road state.
@@ -358,7 +360,8 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
         uQuatPalN:    geoUniforms.uQuatPalN,
         uGeoBBox:     geoUniforms.uGeoBBox,
         uGeoOpacity:  geoUniforms.uGeoOpacity,
-        uHillsideInk:      hillsideInk,
+        uHillsideInk: hillsideInk,
+        ...ridges.uniforms,
         // contour overlay (shared-by-reference):
         uContourShow:      contourUniforms.uContourShow,
         uContourInterval:  contourUniforms.uContourInterval,
@@ -671,6 +674,8 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   if (!lakeIndex) roads.then(loadWater);
 
   scheduleFrame = startRenderLoop({
+    prepareRidges: () => ridges.prepare(camera, terrainMeshPool.activeMeshes,
+      hillsideInk.value > 0 && !geoUniforms.uBedShow.value && !geoUniforms.uQuatShow.value),
     onView: startLocalScenery,
     controls, camera, culler, terrain: terrainLod,
     systems: { buildings: buildingSystem, forest: forestSystem, roadtrip: roadTripSystem, labels: labelsSystem },

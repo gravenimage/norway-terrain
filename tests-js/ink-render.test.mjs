@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { terrainPage } from './terrain-page.mjs';
 
 // One cliff and the sheltered water below it. No viewer boot or animation loop.
-test('hillside ink darkens cliff faces at both detail levels and leaves water alone', async t => {
+test('ink hatches cliffs and outlines ridges and skyline without marking water', async t => {
   const tx = 23, ty = 34, size = 4062.5;
   const { page, errors } = await terrainPage(t, tx, ty, size, 'lake-tiles');
   const preview = Boolean(process.env.INK_PREVIEW);
@@ -12,6 +12,7 @@ test('hillside ink darkens cliff faces at both detail levels and leaves water al
     const THREE = await import('three');
     const { createRoadTerrain } = await import('/src/client/terrain/road-terrain.js');
     const { createTerrainMaterial } = await import('/src/client/rendering/material-factory.js');
+    const { createRidgeInk } = await import('/src/client/rendering/ridge-ink.js');
     const { createSharedRoadUniforms } = await import('/src/client/rendering/uniform-bundles.js');
     const x = (tx - 32) * size, y = (31 - ty) * size;
     const w = preview ? 640 : 192, h = w * 9 / 16;
@@ -34,7 +35,11 @@ test('hillside ink darkens cliff faces at both detail levels and leaves water al
     const tex = await new THREE.TextureLoader().loadAsync('/lake-tiles/6/' + tx + '/' + ty + '.png');
     tex.flipY = false;
     tex.minFilter = THREE.LinearFilter;
+    const renderer = new THREE.WebGLRenderer({ logarithmicDepthBuffer: true });
+    renderer.setSize(w, h);
+    const ridges = createRidgeInk(THREE, renderer);
     const uniforms = {
+      ...ridges.uniforms,
       ...createSharedRoadUniforms(THREE),
       uOriginXY: { value: new THREE.Vector2(x, y) }, uTileSize: { value: size },
       uUVScale: { value: new THREE.Vector2(1, 1) }, uUVOffset: { value: new THREE.Vector2() },
@@ -48,29 +53,33 @@ test('hillside ink darkens cliff faces at both detail levels and leaves water al
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0c1322);
     scene.add(mesh);
-    const renderer = new THREE.WebGLRenderer({ logarithmicDepthBuffer: true });
-    renderer.setSize(w, h);
     const gl = renderer.getContext();
     const images = {};
-    function draw(amount) {
+    function draw(amount, outline) {
       uniforms.uHillsideInk.value = amount;
+      ridges.prepare(camera, [mesh], outline);
       renderer.render(scene, camera);
       const pixels = new Uint8Array(w * h * 4);
       gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-      if (preview && uniforms.uDetailed.value) images[amount] = renderer.domElement.toDataURL();
+      if (preview && uniforms.uDetailed.value) images[outline ? 'ridges' : amount] = renderer.domElement.toDataURL();
       return pixels;
     }
     function compare() {
-      const before = draw(0), after = draw(0.75);
-      let shaded = 0, sea = 0, changedSea = 0;
+      const before = draw(0, false), hatched = draw(0.75, false), after = draw(0.75, true);
+      let shaded = 0, sea = 0, changedSea = 0, skyline = 0, ridgeline = 0;
+      const isSky = i => before[i] === 12 && before[i + 1] === 19 && before[i + 2] === 34;
       for (let i = 0; i < before.length; i += 4) {
-        if (before[i] - after[i] > 10) shaded++;
+        if (before[i] - hatched[i] > 10) shaded++;
+        if (hatched[i] - after[i] > 15) {
+          if (isSky(i + 4*w)) skyline++;
+          else if (!isSky(i + 8*w)) ridgeline++;
+        }
         if (before[i + 2] > before[i] * 2 && before[i + 2] > 40) {
           sea++;
           if (before[i + 2] !== after[i + 2]) changedSea++;
         }
       }
-      return { shaded, sea, changedSea };
+      return { shaded, sea, changedSea, skyline, ridgeline };
     }
     const near = compare();
     uniforms.uDetailed.value = false;
@@ -84,6 +93,7 @@ test('hillside ink darkens cliff faces at both detail levels and leaves water al
     await writeFile(process.env.INK_PREVIEW + '-' + amount + '.png', Buffer.from(image.split(',')[1], 'base64'));
   }
   for (const stats of [result.near, result.grid]) {
+    assert.ok(stats.skyline > 20 && stats.ridgeline > 20, JSON.stringify(stats));
     assert.ok(stats.shaded > 100 && stats.sea > 100, JSON.stringify(stats));
     assert.equal(stats.changedSea, 0);
   }

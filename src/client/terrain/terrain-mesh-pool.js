@@ -108,6 +108,7 @@ export function createTerrainMeshPool({
 
   return {
     acquire,
+    get activeMeshes() { return meshUsed; },
     recycleAll,
     setGeometry,
     setEdgesVisible,
