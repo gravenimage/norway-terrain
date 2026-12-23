@@ -166,6 +166,9 @@ float ridgeLine() {
   vec2 dx = vec2(uRidgeViewport.w * uRidgeViewport.x / uRidgeViewport.y, 0.0);
   vec2 dy = vec2(0.0, uRidgeViewport.w);
   float here = texture2D(uRidgeDepth, uv).r;
+  // At the silhouette a lower-resolution depth texel can land in the sky.
+  // Only a terrain sample can own an outline.
+  if (here >= 1.0) return 0.0;
   float across = texture2D(uRidgeDepth, uv - dx).r + texture2D(uRidgeDepth, uv + dx).r;
   float along = texture2D(uRidgeDepth, uv - dy).r + texture2D(uRidgeDepth, uv + dy).r;
   float crest = (max(across, along) - 2.0 * here) * uRidgeViewport.z;

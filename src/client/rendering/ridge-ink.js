@@ -12,6 +12,7 @@ void main() {
 
 export function createRidgeInk(THREE, renderer) {
   const scene = new THREE.Scene();
+  const depthMeshes = new WeakMap();
   const viewport = new THREE.Vector4();
   const uniforms = {
     uRidgeDepth: { value: null },
@@ -37,19 +38,22 @@ export function createRidgeInk(THREE, renderer) {
     }
     target.setSize(w, h);
 
-    // Reuse draw slots, borrowing the selected tile geometry and uniforms only
-    // for this pass. A slot must never pin an evicted road or lake tile.
-    for (let i = 0; i < tiles.length; i++) {
-      let mesh = scene.children[i];
+    // Three caches the uniforms object when it compiles a material. Pool order
+    // changes between frames, so pair each depth mesh with its own tile's
+    // live uniforms for its lifetime, never with a position in the draw list.
+    for (const tile of tiles) {
+      const values = tile.material.uniforms;
+      let mesh = depthMeshes.get(values);
       if (!mesh) {
-        const material = new THREE.ShaderMaterial({ vertexShader, fragmentShader, colorWrite: false });
-        mesh = new THREE.Mesh(tiles[i].geometry, material);
+        const material = new THREE.ShaderMaterial({
+          vertexShader, fragmentShader, uniforms: values, colorWrite: false,
+        });
+        mesh = new THREE.Mesh(tile.geometry, material);
         mesh.frustumCulled = false;
-        scene.add(mesh);
+        depthMeshes.set(values, mesh);
       }
-      mesh.visible = true;
-      mesh.geometry = tiles[i].geometry;
-      mesh.material.uniforms = tiles[i].material.uniforms;
+      mesh.geometry = tile.geometry;
+      scene.add(mesh);
     }
     const previous = renderer.getRenderTarget();
     try {
@@ -57,12 +61,10 @@ export function createRidgeInk(THREE, renderer) {
       renderer.render(scene, camera);
     } finally {
       renderer.setRenderTarget(previous);
-      for (let i = 0; i < tiles.length; i++) {
-        const mesh = scene.children[i];
-        mesh.visible = false;
-        mesh.geometry = null;
-        mesh.material.uniforms = null;
-      }
+      // A pooled tile can switch from a detailed surface to the shared grid.
+      // Do not keep references to evicted road and lake geometry.
+      for (const mesh of scene.children) mesh.geometry = null;
+      scene.clear();
     }
     // Convert differences in log depth to approximate slopes per depth texel.
     viewport.set(1 / width, 1 / height, h * Math.log1p(camera.far) * camera.projectionMatrix.elements[5] / 2, 1 / h);

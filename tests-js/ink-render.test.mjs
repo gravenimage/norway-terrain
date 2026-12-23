@@ -55,13 +55,15 @@ test('ink hatches cliffs and outlines ridges and skyline without marking water',
     scene.add(mesh);
     const gl = renderer.getContext();
     const images = {};
-    function draw(amount, outline) {
+    function draw(amount, outline, tiles = [mesh]) {
       uniforms.uHillsideInk.value = amount;
-      ridges.prepare(camera, [mesh], outline);
+      ridges.prepare(camera, tiles, outline);
       renderer.render(scene, camera);
       const pixels = new Uint8Array(w * h * 4);
       gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-      if (preview && uniforms.uDetailed.value) images[outline ? 'ridges' : amount] = renderer.domElement.toDataURL();
+      if (preview && uniforms.uDetailed.value && tiles.length === 1) {
+        images[outline ? 'ridges' : amount] = renderer.domElement.toDataURL();
+      }
       return pixels;
     }
     function compare() {
@@ -82,13 +84,28 @@ test('ink hatches cliffs and outlines ridges and skyline without marking water',
       return { shaded, sea, changedSea, skyline, ridgeline };
     }
     const near = compare();
+    // The pool can return the same tiles in reverse order on the next frame.
+    // Draw an off-camera grid tile alongside the detailed cliff to catch any
+    // mismatch between a material's cached uniforms and its current geometry.
+    const plane = new THREE.PlaneGeometry(1, 1, 64, 64);
+    const distant = new THREE.Mesh(plane, createTerrainMaterial({
+      ...uniforms, uDetailed: { value: false },
+      uOriginXY: { value: new THREE.Vector2(x - 2 * size, y - 2 * size) },
+    }));
+    const first = draw(0.75, true, [mesh, distant]);
+    const reordered = draw(0.75, true, [distant, mesh]);
+    let flicker = 0;
+    for (let i = 0; i < first.length; i += 4) {
+      if (first[i] !== reordered[i] || first[i+1] !== reordered[i+1] || first[i+2] !== reordered[i+2]) flicker++;
+    }
     uniforms.uDetailed.value = false;
-    mesh.geometry = new THREE.PlaneGeometry(1, 1, 64, 64);
+    mesh.geometry = plane;
     const grid = compare();
-    return { near, grid, images, glError: gl.getError() };
+    return { near, grid, flicker, images, glError: gl.getError() };
   }, { tx, ty, size, preview });
   assert.deepEqual(errors, []);
   assert.equal(result.glError, 0);
+  assert.equal(result.flicker, 0, 'Changing tile order must not change any pixels');
   for (const [amount, image] of Object.entries(result.images)) {
     await writeFile(process.env.INK_PREVIEW + '-' + amount + '.png', Buffer.from(image.split(',')[1], 'base64'));
   }

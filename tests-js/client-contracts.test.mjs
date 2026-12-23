@@ -495,7 +495,7 @@ test('tile cache module exports createTileCache with LRU eviction and getTile', 
   assert.match(source, /TextureLoader/);
 });
 
-test('ridge pass caps resolution, reuses slots and releases borrowed tiles', async () => {
+test('ridge pass caps resolution, keeps tile uniforms paired and releases geometry', async () => {
   const THREE = await import('../vendor/three-0.160.0/build/three.module.min.js');
   const { createRidgeInk } = await import('../src/client/rendering/ridge-ink.js');
   const camera = new THREE.PerspectiveCamera(55, 2, 50, 100000);
@@ -520,15 +520,14 @@ test('ridge pass caps resolution, reuses slots and releases borrowed tiles', asy
   assert.equal(draws[0].active.length, 2);
   assert.equal(draws[0].geometry, a.geometry);
   assert.equal(target, previous);
-  for (const slot of draws[0].active) {
-    assert.equal(slot.geometry, null);
-    assert.equal(slot.material.uniforms, null);
-  }
+  for (const mesh of draws[0].active) assert.equal(mesh.geometry, null);
+  assert.equal(draws[0].active[0].material.uniforms, a.material.uniforms);
+  assert.equal(draws[0].active[1].material.uniforms, b.material.uniforms);
   renderer.domElement = { width: 360, height: 640 };
   ridges.prepare(camera, [b], true);
   assert.deepEqual(draws[1].size, [360, 640]);
   assert.equal(draws[1].active.length, 1);
-  assert.equal(draws[1].active[0], draws[0].active[0]);
+  assert.equal(draws[1].active[0], draws[0].active[1]);
   assert.equal(draws[1].geometry, b.geometry);
   ridges.prepare(camera, [a], false);
   assert.equal(ridges.uniforms.uRidgeViewport.value.w, 0);
