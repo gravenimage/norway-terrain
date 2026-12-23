@@ -7,9 +7,10 @@ import {
   CANOPY_RANGE_INNER_DELTA_METRES,
 } from '../core/constants.js';
 import { computeFadeRange } from '../core/lod-fade.js';
-import { nearbyCells, trimCells } from './forest-stream.js';
+import { nearbyCells, trimCells, treeJobs, TREE_MARGIN } from './forest-stream.js';
+import { obstacleWindow } from '../services/placement-obstacles.js';
 import { readAsset } from '../core/load.js';
-import { FWR_BIN, FWR_ERROR, FWR_READY, FWS_GENERATE, FWS_INIT } from './forest-protocol.js?v=3';
+import { TREE_CELL, FWR_BIN, FWR_ERROR, FWR_READY, FWS_GENERATE, FWS_INIT } from './forest-protocol.js?v=4';
 
 const NULL_PROGRESS = {
   start() {}, update() {}, finish() {}, error() {},
@@ -58,6 +59,7 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
   let wanted = new Map(), cover = new Map();
   let treeGeom, treeMaterial, canopyMaterial, buildTreeInstances;
   let index, base, worker, deadline, busy, initialized = false;
+  let placement, region;
   let treeEnabled = false, canopyEnabled = false, canopyError = false;
   let last, progressText, lastCoverText;
   const stats = treesGroup.userData ??= {};
@@ -70,7 +72,7 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
   }
 
   function report() {
-    const nearby = [...wanted.values()].filter(c => c.distance <= canopyLodHi + 100);
+    const nearby = [...wanted.values()].filter(c => c.distance <= canopyLodHi + TREE_MARGIN);
     const count = nearby.filter(c => detail.has(c.key)).length;
     const text = count + '/' + nearby.length + '/' + initialized;
     stats.ready = count;
@@ -106,7 +108,15 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
     for (const job of wanted.values()) {
       if (detail.has(job.key)) continue;
       busy = job;
-      worker.postMessage({ type: FWS_GENERATE, x: job.x, y: job.y });
+      const message = { type: FWS_GENERATE, x: job.x, y: job.y };
+      const x = (job.x+0.5)*TREE_CELL, y = (job.y+0.5)*TREE_CELL;
+      if (!region || Math.max(Math.abs(x-region.x), Math.abs(y-region.y))+TREE_CELL/2 > region.radius) {
+        // Include all queued cells plus enough headroom for the next kilometre.
+        region = obstacleWindow(placement, last.x, last.y, last.hi + 2800);
+        stats.placementBytes = region.transfer.reduce((sum, buffer) => sum+buffer.byteLength, 0);
+        message.obstacles = region.data;
+        worker.postMessage(message, region.transfer);
+      } else worker.postMessage(message);
       return;
     }
   }
@@ -131,7 +141,7 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
     report();
     try {
       // Bump the worker URL when the transferred instance layout changes.
-      const active = worker = new Worker(new URL('../workers/forest-worker.js?v=3', import.meta.url), { type: 'module' });
+      const active = worker = new Worker(new URL('../workers/forest-worker.js?v=4', import.meta.url), { type: 'module' });
       deadline = setTimeout(() => failWorker(new Error('Worker startup timed out')), 15000);
       active.onerror = event => {
         event.preventDefault();
@@ -148,9 +158,11 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
             ]);
             if (active !== worker) return;
             buildTreeInstances = builders.buildTreeInstances;
-            treeGeom ??= builders.makeTreeGeometry();
+            treeGeom ??= builders.makeTreeGeometry({ distant: true });
             treeMaterial ??= materials.createTreeMaterial(treeUniforms);
-            worker.postMessage({ type: FWS_INIT, base, obstacles: snapshot ?? null });
+            placement = snapshot;
+            region = null;
+            worker.postMessage({ type: FWS_INIT, base });
             initialized = true;
             report();
           } else if (data.type === FWR_ERROR) {
@@ -172,13 +184,14 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
     } catch (error) { failWorker(error); }
   }
 
+  const treeBox = THREE.Box3 && new THREE.Box3();
   function makeCell(bin) {
     const { geometry: ig, bytes } = buildTreeInstances(treeGeom, bin);
     const mesh = new THREE.Mesh(ig, treeMaterial);
     mesh.frustumCulled = false;
     mesh.renderOrder = 1;
     treesGroup.add(mesh);
-    return { mesh, bytes, cx: bin.cellCx, cy: bin.cellCy, radius: bin.radius, maxH: bin.maxH };
+    return { mesh, bytes, cx: bin.cellCx, cy: bin.cellCy, radius: bin.radius, maxH: bin.maxH, bounds: bin.bounds, distant: false };
   }
 
   async function fetchCover(key) {
@@ -254,7 +267,7 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
     last = { x, y, z, visible, range: canopyRange, hi: canopyLodHi, exag };
     const altitude = z - elevationMax * exag;
     const jobs = visible && altitude < canopyLodHi + 500
-      ? nearbyCells(x, y, canopyLodHi + 1300, 4000, index?.cells, dx*lead, dy*lead) : [];
+      ? treeJobs(x, y, canopyLodHi, index?.cells, dx*lead, dy*lead) : [];
     wanted = new Map(jobs.map(c => [c.key, c]));
     cover = new Map();
     if (visible && altitude < canopyRange + 6000) {
@@ -288,13 +301,17 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
       if (!treesGroup.visible) return;
       for (const c of detail.values()) {
         if (!c.mesh) continue;
-        cellCenter.set(c.cx, c.cy, elevationMax * exag / 2);
-        cellSphere.center.copy(cellCenter);
-        cellSphere.radius = c.radius + elevationMax * exag / 2 + c.maxH;
-        const horizontal = Math.hypot(camera.position.x-c.cx, camera.position.y-c.cy);
-        c.mesh.visible = camera.position.z < elevationMax * exag + canopyLodHi + c.maxH &&
-          horizontal - c.radius < canopyLodHi && frustum.intersectsSphere(cellSphere);
-        if (c.mesh.visible) roadTerrain?.drape(c,'iPos',true);
+        const [x0,y0,x1,y1] = c.bounds;
+        treeBox.min.set(x0, y0, -100);
+        treeBox.max.set(x1, y1, elevationMax * exag + c.maxH + 100);
+        const distance = treeBox.distanceToPoint(camera.position);
+        c.mesh.visible = distance < canopyLodHi && frustum.intersectsBox(treeBox);
+        if (!c.mesh.visible) continue;
+        // Hysteresis keeps a cell from oscillating between silhouettes.
+        c.distant = distance > (c.distant ? 820 : 950);
+        const range = c.distant ? treeGeom.userData.far : treeGeom.userData.near;
+        c.mesh.geometry.setDrawRange(range.start, range.count);
+        roadTerrain?.drape(c,'iPos',true);
       }
       const now = performance.now();
       for (const { cells } of canopy.values()) {
@@ -305,6 +322,7 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
           cellSphere.radius = c.radius + (c.czMax - c.czMin) * exag * 0.5 + 18;
           const dist = camera.position.distanceTo(cellCenter);
           c.mesh.visible = dist - cellSphere.radius < canopyRange && frustum.intersectsSphere(cellSphere);
+          if (c.mesh.visible && roadTerrain?.occluded?.(camera.position, c, c.czMax*exag+80, exag)) c.mesh.visible = false;
           if (!c.mesh.visible) continue;
           roadTerrain?.drape(c,'position');
           // Canopy bins use absolute UTM boundaries, tree bins are relative to world centre.
@@ -312,8 +330,8 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
           let ready = initialized;
           if (dist - cellSphere.radius < canopyLodHi) {
             for (const job of wanted.values()) {
-              if (job.distance > canopyLodHi + 100 || detail.has(job.key)) continue;
-              if (Math.hypot(c.cx-job.x*4000-2000, c.cy-job.y*4000-2000) < c.radius + 3000) ready = false;
+              if (job.distance > canopyLodHi + TREE_MARGIN || detail.has(job.key)) continue;
+              if (Math.hypot(c.cx-(job.x+0.5)*TREE_CELL, c.cy-(job.y+0.5)*TREE_CELL) < c.radius + TREE_CELL) ready = false;
             }
           }
           if (!ready) c.since = null;

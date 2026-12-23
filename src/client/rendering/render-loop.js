@@ -1,3 +1,5 @@
+import { adaptiveQuality } from './adaptive-quality.js';
+import { createProfiler } from './performance.js';
 /**
  * @file Coordinates the viewer frame loop without taking ownership of shared scene, camera, renderer, or system references.
  */
@@ -29,7 +31,9 @@ export function startRenderLoop({ onView, controls, camera, culler, terrain, sys
     scheduled = true;
     requestAnimationFrame(loop);
   }
-  controls.addEventListener('change', requestRender);
+  let moved = false;
+  const quality = adaptiveQuality(renderer, requestRender);
+  controls.addEventListener('change', () => { moved = true; requestRender(); });
   systems.roadtrip?.onChange(requestRender);
   renderer.domElement?.addEventListener('webglcontextrestored', requestRender);
 
@@ -38,13 +42,9 @@ export function startRenderLoop({ onView, controls, camera, culler, terrain, sys
     ? { controls: 0, roadtrip: 0, labels: 0, terrain: 0, buildings: 0, forest: 0, render: 0, compass: 0 }
     : null;
   let perfSamples = 0;
-  let perfHud = null;
-  if (debug) {
-    perfHud = document.createElement('div');
-    perfHud.id = '__viewer-perf-hud';
-    perfHud.style.cssText = 'position:fixed;right:8px;top:8px;background:rgba(0,0,0,0.7);color:#cfe;font:11px/1.3 monospace;padding:6px 8px;border:1px solid #555;border-radius:4px;z-index:9999;white-space:pre;pointer-events:none;';
-    document.body.appendChild(perfHud);
-  }
+  let continuous = false;
+  const profiler = debug && createProfiler(renderer, systems.roadtrip, window.__viewer.groups);
+  if (profiler) window.__viewer.performance = profiler;
 
   /**
    * Times a phase only when debug instrumentation is active. The function call cost is paid even when disabled, so the wrapper is only used in hot phases.
@@ -63,11 +63,16 @@ export function startRenderLoop({ onView, controls, camera, culler, terrain, sys
   function loop() {
     scheduled = false;
     const tNow = performance.now();
-    const dt = Math.min(0.1, (tNow - lastFrameTime) / 1000); // clamp to 100ms to avoid huge jumps after tab-switches
+    if (debug) profiler.begin(continuous && !document.hidden ? tNow-lastFrameTime : undefined);
+    let dt = Math.min(0.1, (tNow - lastFrameTime) / 1000); // clamp to 100ms to avoid huge jumps after tab-switches
     lastFrameTime = tNow;
+    if (debug) dt = profiler.step(dt);
     timed('controls', () => controls.update());
     if (systems.roadtrip) timed('roadtrip', () => systems.roadtrip.update(dt));
-    if (systems.roadtrip?.getState().mode === 'driving') requestRender();
+    const driving = systems.roadtrip?.getState().mode === 'driving';
+    if (driving) requestRender();
+    quality(tNow, driving || moved);
+    moved = false;
     onView?.();
     if (systems.labels) timed('labels', () => systems.labels.update(camera));
     terrain.recycleAll();
@@ -79,6 +84,7 @@ export function startRenderLoop({ onView, controls, camera, culler, terrain, sys
     timed('buildings', () => systems.buildings.cull({ camera, frustum: culler.frustum, rangeMetres: getBldRange() }));
     timed('forest', () => systems.forest.cull({ camera, frustum: culler.frustum }));
     tileCache.evict();
+    if (debug) profiler.startGpu();
     timed('render', () => {
       prepareRidges?.();
       renderer.render(scene, camera);
@@ -86,7 +92,13 @@ export function startRenderLoop({ onView, controls, camera, culler, terrain, sys
     timed('compass', () => compass.render());
 
     frames++;
-    if (debug) perfSamples++;
+    continuous = scheduled && !document.hidden;
+    if (debug) {
+      perfSamples++;
+      profiler.end(tNow, () => Object.entries(perfTotals)
+        .sort((a,b) => b[1]-a[1])
+        .map(([k,v]) => k.padEnd(9) + (v/perfSamples).toFixed(2).padStart(6) + ' ms'));
+    }
     const now = performance.now();
     // An idle scene may have no further frames with which to refresh the HUD.
     updateHud({ drawn: terrain.getDrawnCount(), cacheSize: tileCache.size });
@@ -94,11 +106,7 @@ export function startRenderLoop({ onView, controls, camera, culler, terrain, sys
       updateFps(frames * 1000 / (now - last));
       frames = 0; last = now;
 
-      if (debug && perfHud && perfSamples > 0) {
-        const lines = Object.entries(perfTotals)
-          .sort((a, b) => b[1] - a[1])
-          .map(([k, v]) => `${k.padEnd(9)} ${(v / perfSamples).toFixed(2).padStart(6)}ms`);
-        perfHud.textContent = `frame phases (avg ${perfSamples}f)\n` + lines.join('\n');
+      if (debug) {
         for (const key of Object.keys(perfTotals)) perfTotals[key] = 0;
         perfSamples = 0;
       }

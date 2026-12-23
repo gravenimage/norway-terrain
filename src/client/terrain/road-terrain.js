@@ -1,3 +1,4 @@
+import {hiddenByTerrain} from './occlusion.js';
 import {readAsset} from '../core/load.js';
 import {sampleSurface,WATER} from './road-surface.js';
 
@@ -13,7 +14,7 @@ export function createRoadTerrain({THREE,meta,indexPath,invalidate,makeWorker=()
   const indexUrl=new URL(indexPath,document.baseURI);
   let worker,busy,last,started=false,revision=0,lead,wanted=[];
   const anchors=new WeakMap();
-  let budget=0;
+  let budget=0, eyeTile;
 
   function pump() {
     if (busy || !worker) return;
@@ -43,8 +44,7 @@ export function createRoadTerrain({THREE,meta,indexPath,invalidate,makeWorker=()
       edge.setAttribute('position',geometry.getAttribute('position'));
       edge.setIndex(new THREE.BufferAttribute(outline,1));
       geometry.userData.edge=edge;
-      loaded.set(job.key,{...job,geometry,surface:data.surface});
-      revision++;
+      loaded.set(job.key,{...job,geometry,surface:data.surface,generation:++revision});
       invalidate();
     }
     pump();
@@ -70,6 +70,7 @@ export function createRoadTerrain({THREE,meta,indexPath,invalidate,makeWorker=()
 
   function update({x,y,z},exag) {
     budget=4096;
+    eyeTile=loaded.get(keyOf(Math.floor((x+half)/size),Math.floor((half-y)/size)));
     const ahead=lead;
     lead=null;
     const high=z>meta.elevMax*exag+3500;
@@ -101,6 +102,7 @@ export function createRoadTerrain({THREE,meta,indexPath,invalidate,makeWorker=()
       if (wanted.some(j=>j.key===key)) continue;
       tile.geometry.userData.edge.dispose();
       tile.geometry.dispose();
+      if (tile === eyeTile) eyeTile = null;
       loaded.delete(key);
       revision++;
     }
@@ -119,27 +121,38 @@ export function createRoadTerrain({THREE,meta,indexPath,invalidate,makeWorker=()
     let state=anchors.get(attr);
     if (state?.revision===revision && state.next===attr.count) return;
     if (state?.revision!==revision) {
-      const touches=[...loaded.values()].some(t=>cell.cx+cell.radius>=t.x0 && cell.cx-cell.radius<=t.x0+size &&
-        cell.cy+cell.radius>=t.y0 && cell.cy-cell.radius<=t.y0+size);
-      if (!touches && !state?.original) {
-        anchors.set(attr,{revision,next:attr.count});
-        return;
+      // An unrelated tile arriving or being evicted must not restart every
+      // multi-frame drape. The signature includes reloads of the same tile.
+      let touches = '';
+      for (const t of loaded.values()) {
+        if (cell.cx+cell.radius>=t.x0 && cell.cx-cell.radius<=t.x0+size &&
+            cell.cy+cell.radius>=t.y0 && cell.cy-cell.radius<=t.y0+size) touches += '/' + t.generation;
       }
-      if (!touches) {
-        for (let i=0;i<attr.count;i++) attr.array[3*i+2]=state.original[i];
-        attr.needsUpdate=true;
-        anchors.delete(attr);
-        return;
+      if (state && state.touches === touches) {
+        state.revision = revision;
+        if (state.next === attr.count) return;
+      } else {
+        if (!touches && !state?.original) {
+          anchors.set(attr,{revision,touches,next:attr.count});
+          return;
+        }
+        if (!touches) {
+          for (let i=0;i<attr.count;i++) attr.array[3*i+2]=state.original[i];
+          attr.needsUpdate=true;
+          anchors.delete(attr);
+          return;
+        }
+        if (!budget) { invalidate(); return; }
+        if (!state?.original) {
+          const original=new Float32Array(attr.count);
+          for (let i=0;i<attr.count;i++) original[i]=attr.array[3*i+2];
+          state={original};
+          anchors.set(attr,state);
+        }
+        state.next=0;
+        state.revision=revision;
+        state.touches = touches;
       }
-      if (!budget) { invalidate(); return; }
-      if (!state?.original) {
-        const original=new Float32Array(attr.count);
-        for (let i=0;i<attr.count;i++) original[i]=attr.array[3*i+2];
-        state={original};
-        anchors.set(attr,state);
-      }
-      state.next=0;
-      state.revision=revision;
     }
     const end=Math.min(attr.count,state.next+budget);
     for (;state.next<end;state.next++) {
@@ -156,6 +169,15 @@ export function createRoadTerrain({THREE,meta,indexPath,invalidate,makeWorker=()
 
   return {
     update,sample,drape,
+    occluded(eye,cell,top,exag) {
+      if (!eyeTile || !hiddenByTerrain(eyeTile,eye,cell,top,exag)) return false;
+      // The source height bound is valid only outside draped detail tiles.
+      for (const t of loaded.values()) {
+        if (cell.cx+cell.radius>=t.x0 && cell.cx-cell.radius<=t.x0+size &&
+            cell.cy+cell.radius>=t.y0 && cell.cy-cell.radius<=t.y0+size) return false;
+      }
+      return true;
+    },
     prefetch({x,y}) { lead={x,y,key:keyOf(Math.floor((x+half)/size),Math.floor((half-y)/size))}; },
     geometry:(x,y)=>loaded.get(keyOf(x,y))?.geometry,
     refine(z,x,y) {

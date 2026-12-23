@@ -23,7 +23,7 @@ varying vec3 vWorld;
 varying float vCheckRoad;
 void main(){
   vec3 root = vec3(iPos.xy, iPos.z * uExag + uExtraLift);
-  // A 4 km cell can extend well beyond the tree fade. Reject entire
+  // A cell can extend well beyond the tree fade. Reject entire
   // instances before evaluating crown transforms, lighting or road masks.
   vec3 delta = root - cameraPosition;
   float limit = uFadeFar + iSize.y + iSize.x;

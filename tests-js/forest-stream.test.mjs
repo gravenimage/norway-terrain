@@ -67,7 +67,7 @@ test('forest handles worker loss, delayed obstacles, teleport and eviction witho
       canopyUniforms: { uFadeNear: { value: 1200 }, uFadeFar: { value: 1800 }, uRangeFar: { value: 30000 } },
       progress: { start() {}, update() {}, finish() {}, error(id, message, fn) { retry = fn; } },
     });
-    const view = { camera: { position: new THREE.Vector3() }, frustum: { intersectsSphere: () => true } };
+    const view = { camera: { position: new THREE.Vector3() }, frustum: { intersectsSphere: () => true, intersectsBox: () => true } };
     function move(i, h = 400) {
       view.camera.position.set(i * 64000 + 2000, 2000, h);
       forest.cull(view);
@@ -97,16 +97,25 @@ test('forest handles worker loss, delayed obstacles, teleport and eviction witho
     async function ready(i) {
       for (let attempt = 0; attempt < 100; attempt++) {
         move(i);
-        if (treesGroup.userData.ready === 1 && treesGroup.children.some(c => c.visible)) return;
+        if (treesGroup.userData.ready === treesGroup.userData.requested && treesGroup.children.some(c => c.visible)) return;
         await tick();
       }
       assert.fail('Missing tree cell at location ' + i);
     }
     await ready(0);
+    const mesh = treesGroup.children[0];
+    assert.equal(mesh.geometry.drawRange.count, 54);
+    view.camera.position.x = 800;
+    forest.cull(view);
+    assert.ok(mesh.visible);
+    assert.equal(mesh.geometry.drawRange.count, 36, 'far crowns reuse the same buffer');
+    move(0);
+    assert.equal(mesh.geometry.drawRange.count, 54, 'near crowns recover on approach');
     move(1);
     move(2);
     await ready(2);
-    assert.equal(treesGroup.children.length, 2, 'ignore stale response for location 1');
+    assert.ok(treesGroup.children.every(mesh =>
+      Math.abs(mesh.geometry.getAttribute('iPos').getX(0) - 66000) > 1000), 'ignore stale response for location 1');
     for (let i = 3; i < 16; i++) await ready(i);
     await ready(0);
     assert.ok(treesGroup.children.length <= 9);

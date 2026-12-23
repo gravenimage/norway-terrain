@@ -504,7 +504,7 @@ test('ridge pass caps resolution, keeps tile uniforms paired and releases geomet
   const draws = [];
   const renderer = {
     capabilities: { isWebGL2: true },
-    domElement: { width: 3840, height: 2160 },
+    domElement: { width: 3840, height: 2160, addEventListener() {} },
     getRenderTarget: () => target,
     setRenderTarget: next => { target = next; },
     render(scene) {
@@ -513,7 +513,12 @@ test('ridge pass caps resolution, keeps tile uniforms paired and releases geomet
     },
   };
   const ridges = createRidgeInk(THREE, renderer);
-  const tile = () => ({ geometry: new THREE.BufferGeometry(), material: { uniforms: {} } });
+  const tile = () => ({ geometry: new THREE.BufferGeometry(), material: { uniforms: {
+    uHeight: { value: null }, uOriginXY: { value: new THREE.Vector2() },
+    uUVOffset: { value: new THREE.Vector2() }, uUVScale: { value: new THREE.Vector2(1,1) },
+    uDetailed: { value: true }, uMappedWater: { value: false },
+    uTileSize: { value: 10 }, uExag: { value: 1 },
+  } } });
   const a = tile(), b = tile();
   ridges.prepare(camera, [a, b], true);
   assert.deepEqual(draws[0].size, [1440, 810]);
@@ -534,6 +539,14 @@ test('ridge pass caps resolution, keeps tile uniforms paired and releases geomet
   renderer.capabilities.isWebGL2 = false;
   ridges.prepare(camera, [a], true);
   assert.equal(draws.length, 2);
+  renderer.capabilities.isWebGL2 = true;
+  ridges.prepare(camera, [b], true);
+  assert.equal(draws.length, 2, 'unchanged depth inputs');
+  b.material.uniforms.uOriginXY.value.x++;
+  ridges.prepare(camera, [b], true);
+  camera.position.y++;
+  ridges.prepare(camera, [b], true);
+  assert.equal(draws.length, 4, 'tile and camera changes invalidate the cached depth');
 });
 
 test('terrain mesh pool module exports createTerrainMeshPool with acquire/recycleAll/setGeometry', async () => {

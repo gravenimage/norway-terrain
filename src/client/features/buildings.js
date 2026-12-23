@@ -1,7 +1,6 @@
 import { prepareLayer } from '../services/prepare-layer.js';
 import { buildBuildingGrid } from '../services/placement-obstacles.js';
 import { readAsset } from '../core/load.js';
-import { makeBudget, yieldToBrowser } from '../core/yield.js';
 /** @file BLD1 building parser and stateful instanced building scene system. */
 import { assertMagic } from '../core/binary.js';
 import { BUILDING_FADE_BAND_METRES, BUILDING_FADE_FLOOR_FRACTION } from '../core/constants.js';
@@ -34,7 +33,7 @@ const ROOFS = [
  * a plain object with n, typed-array columns, and 8000 m cell bins of record
  * indices for culling.
  */
-export function parseBuildingsBuffer(buffer) {
+export function parseBuildingsBuffer(buffer, cellSize = BUILDING_CONTRACT.cellSizeMetres) {
   const view = new DataView(buffer);
   assertMagic(view, BUILDING_CONTRACT.magic);
   const n = view.getUint32(4, true);
@@ -68,8 +67,8 @@ export function parseBuildingsBuffer(buffer) {
     records.roof[i] = tmp.getUint8(o + 29);
     records.color[i] = tmp.getUint8(o + 30);
 
-    const gx = Math.floor(cx / BUILDING_CONTRACT.cellSizeMetres);
-    const gy = Math.floor(cy / BUILDING_CONTRACT.cellSizeMetres);
+    const gx = Math.floor(cx / cellSize);
+    const gy = Math.floor(cy / cellSize);
     const k = gx * 100000 + gy;
     let arr = bins.get(k);
     if (!arr) { arr = []; bins.set(k, arr); }
@@ -80,11 +79,13 @@ export function parseBuildingsBuffer(buffer) {
 
 /** Share BLD1 instance attributes and culling. Only TIN filters footprints
  * and sinks houses below ground. The main viewer drapes visible cells. */
-export function createBuildingLayer({ THREE, group, uniforms, material, elevationMax, roadTerrain }) {
+export function createBuildingLayer({ THREE, group, uniforms, material, elevationMax, roadTerrain, invalidate = () => {} }) {
   const cells = [];
   const cellSphere = THREE.Sphere ? new THREE.Sphere() : null;
 
-  function addCell(houseGeom, records, idxArr, { footprints, sink = 0 } = {}) {
+  const stats = group.userData ??= {};
+  let source;
+  function buildCell(houseGeom, records, idxArr, { footprints, sink = 0 } = {}) {
     const m = idxArr.length;
     if (!m) return 0;
     const iPos = new Float32Array(m * 3);
@@ -149,12 +150,73 @@ export function createBuildingLayer({ THREE, group, uniforms, material, elevatio
     const mesh = new THREE.Mesh(ig, material);
     mesh.frustumCulled = false;
     group.add(mesh);
-    cells.push({ mesh, cx: cellCx, cy: cellCy, radius });
-    return w;
+    return { mesh, cx: cellCx, cy: cellCy, radius, bytes: m * 40 };
+  }
+
+  function addCell(...args) {
+    const cell = buildCell(...args);
+    if (!cell) return 0;
+    cells.push(cell);
+    return cell.mesh.geometry.instanceCount;
+  }
+
+  // Keep the compact footprint index for tree placement. Create the much
+  // larger render buffers only for visible bins, nearest first.
+  function stream(house, records, bins, total) {
+    source = { house, records, bins, box: new THREE.Box3() };
+    stats.total = total;
+    invalidate();
+  }
+
+  function updateStream(camera, frustum, range) {
+    const { box, bins, house, records } = source;
+    const pending = [];
+    const exag = uniforms.uExag.value;
+    let bytes = 0, instances = 0;
+    for (const bin of bins) {
+      box.min.set(bin.x0, bin.y0, -100);
+      box.max.set(bin.x1, bin.y1, elevationMax * exag + bin.height + 5);
+      const distance = box.distanceToPoint(camera.position);
+      const visible = distance < range && frustum.intersectsBox(box) &&
+        !roadTerrain?.occluded?.(camera.position, bin, bin.top*exag + bin.height + 5, exag);
+      if (bin.cell && distance > range + 3000) {
+        group.remove(bin.cell.mesh);
+        bin.cell.mesh.geometry.dispose();
+        bin.cell = null;
+      }
+      if (!bin.cell) {
+        if (visible) {
+          bin.distance = distance;
+          pending.push(bin);
+        }
+        continue;
+      }
+      const cell = bin.cell;
+      cell.mesh.visible = visible;
+      if (visible) roadTerrain?.drape(cell);
+      instances += bin.ids.length;
+      bytes += cell.bytes;
+    }
+    pending.sort((a,b) => a.distance-b.distance);
+    const start = performance.now();
+    let built = 0;
+    for (const bin of pending) {
+      if (built && (built >= 8 || performance.now()-start >= 3)) break;
+      bin.cell = buildCell(house, records, bin.ids);
+      roadTerrain?.drape(bin.cell);
+      instances += bin.ids.length;
+      bytes += bin.cell.bytes;
+      built++;
+    }
+    stats.pending = pending.length-built;
+    stats.instances = instances;
+    stats.bytes = bytes;
+    if (stats.pending) invalidate();
   }
 
   function cull({ camera, frustum, rangeMetres }) {
     if (!group.visible || !cellSphere) return;
+    if (source) return updateStream(camera, frustum, rangeMetres);
     const halfHeight = elevationMax * uniforms.uExag.value * 0.5;
     for (const cell of cells) {
       cellSphere.center.set(cell.cx, cell.cy, halfHeight);
@@ -174,19 +236,19 @@ export function createBuildingLayer({ THREE, group, uniforms, material, elevatio
   }
 
   return {
-    addCell, cull, setRange,
+    addCell, stream, cull, setRange,
     setVisible(visible) { group.visible = visible; },
     setExaggeration(value) { uniforms.uExag.value = value; },
   };
 }
 
 export function createBuildingSystem({
-  camera, roadTerrain, invalidate = () => {}, THREE, buildingsGroup, buildingUniforms,
+  roadTerrain, invalidate = () => {}, THREE, buildingsGroup, buildingUniforms,
   buildingMaterial, elevationMax = 14835, obstacles = null,
 }) {
-  const { addCell, ...layer } = createBuildingLayer({
+  const { addCell, stream, ...layer } = createBuildingLayer({
     THREE, group: buildingsGroup, uniforms: buildingUniforms, material: buildingMaterial,
-    elevationMax, roadTerrain,
+    elevationMax, roadTerrain, invalidate,
   });
   return {
     ...layer,
@@ -197,28 +259,29 @@ export function createBuildingSystem({
       ]);
       // Forest placement only needs the grid, so it can start before the meshes.
       obstacles?.setBuildings(grid);
-      const houseGeom = makeHouseGeometry();
-      let totalCells = 0;
-      const distance = ids => Math.hypot(records.cx[ids[0]] - camera.position.x, records.cy[ids[0]] - camera.position.y);
-      const ordered = [...bins.values()];
-      if (camera) ordered.sort((a, b) => distance(a) - distance(b));
-      const budget = makeBudget(6);
-      for (const idxArr of ordered){
-        if (budget.exceeded()) {
-          invalidate();
-          await yieldToBrowser();
-          budget.reset();
-        }
-        if (addCell(houseGeom, records, idxArr)) totalCells++;
-      }
+      stream(makeHouseGeometry(), records, bins, n);
       document.getElementById('hud').insertAdjacentHTML('beforeend',
-        `<br>buildings: ${n.toLocaleString()} in ${totalCells} cells`);
+        '<br>buildings: ' + n.toLocaleString() + ' in ' + bins.length + ' cells');
     },
   };
 }
 
 export function prepareBuildings(buffer) {
-  const parsed = parseBuildingsBuffer(buffer);
-  for (const [key, ids] of parsed.bins) parsed.bins.set(key, new Uint32Array(ids));
-  return { ...parsed, grid: buildBuildingGrid(parsed.records, parsed.n) };
+  const { n, records, bins } = parseBuildingsBuffer(buffer, 2000);
+  const areas = [];
+  for (const ids of bins.values()) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, height = 0, top = 0;
+    for (const i of ids) {
+      const pad = (records.length[i] + records.width[i]) * 0.5;
+      x0 = Math.min(x0, records.cx[i]-pad);
+      x1 = Math.max(x1, records.cx[i]+pad);
+      y0 = Math.min(y0, records.cy[i]-pad);
+      y1 = Math.max(y1, records.cy[i]+pad);
+      height = Math.max(height, records.height[i]+5);
+      top = Math.max(top, records.bz[i]);
+    }
+    areas.push({ ids: new Uint32Array(ids), x0, x1, y0, y1, height, top,
+      cx: (x0+x1)/2, cy: (y0+y1)/2, radius: Math.max(x1-x0, y1-y0)/2 });
+  }
+  return { n, records, bins: areas, grid: buildBuildingGrid(records, n) };
 }

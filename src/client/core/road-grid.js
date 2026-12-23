@@ -115,6 +115,25 @@ export function buildRoadGridData(segsByClass, { src, centerX, centerY, cell = 1
   }
 
   const cellCount = gridW * gridH;
+  // One coverage byte per cell for the regional overview. Approximate
+  // paved area with half-cell steps; near views still use exact segments.
+  const overview = src ? new Uint8Array(cellCount) : null;
+  if (overview) {
+    for (let i = 0; i < N; i++) {
+      const dx = segBx[i]-segAx[i], dy = segBy[i]-segAy[i];
+      const length = Math.sqrt(dx*dx + dy*dy);
+      const steps = Math.min(2*(gridW+gridH), Math.max(1, Math.ceil(2*length/cell)));
+      const weight = Math.round(255 * 2*ROAD_HALF_W[segCls[i]] * length / (steps*cell*cell));
+      for (let step = 0; step < steps; step++) {
+        const f = (step+0.5)/steps;
+        const x = Math.floor((segAx[i]+f*dx-xMinC)/cell);
+        const y = Math.floor((segAy[i]+f*dy-yMinC)/cell);
+        if (x<0 || y<0 || x>=gridW || y>=gridH) continue;
+        const id = y*gridW+x;
+        overview[id] = Math.min(255, overview[id]+weight);
+      }
+    }
+  }
   let maxCellCount = 0;
   const { starts, indices } = indexCells(cellCount, add => {
     for (let i = 0; i < N; i += 1) {
@@ -167,7 +186,7 @@ export function buildRoadGridData(segsByClass, { src, centerX, centerY, cell = 1
   }
 
   return {
-    totalSegs: N, gridData, refsData, clsData, gridW, gridH,
+    totalSegs: N, overview, gridData, refsData, clsData, gridW, gridH,
     refsTexW, refsTexH, xMinC, yMinC, cell, maxCellCount, totalRefs,
     placement: { cellStarts: starts, cellSegIdx: indices, segAx, segAy, segBx, segBy,
       segCls, gridW, gridH, cellSize: cell, xMinC, yMinC },

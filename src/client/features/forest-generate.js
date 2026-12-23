@@ -136,7 +136,9 @@ export function generateForestCell({
     const cellCx = (bxMin + bxMax) / 2;
     const cellCy = (byMin + byMax) / 2;
     const radius = Math.hypot(bxMax - cellCx, byMax - cellCy) + 30;
-    bin = { cellCx, cellCy, radius, maxH, instanceCount: wi, seedCount: m, iPos, iSize, iRot, iFoliage, iProfile };
+    const pad = Math.max(30, maxH);
+    const bounds = [bxMin-pad, byMin-pad, bxMax+pad, byMax+pad];
+    bin = { cellCx, cellCy, radius, maxH, bounds, instanceCount: wi, seedCount: m, iPos, iSize, iRot, iFoliage, iProfile };
   }
   return { bin, excludedSeeds, culled, isBlockedCalls, seedsSkippedByPrecheck };
 }

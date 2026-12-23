@@ -146,7 +146,7 @@ export const amenityGeometryBuilders = Object.freeze({
 
 // Two staggered pentagons, a crown tip and a tapered triangular trunk.
 // The shader sets the ring heights and spreads separately for every tree.
-export function makeTreeGeometry() {
+export function makeTreeGeometry({ distant = false } = {}) {
   const points = [], faces = [];
   for (let ring = 0; ring < 2; ring++) {
     for (let i = 0; i < 5; i++) {
@@ -165,6 +165,19 @@ export function makeTreeGeometry() {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
   geometry.setAttribute('aPart', new THREE.Uint8BufferAttribute(new Uint8Array(15).fill(1, 11), 1));
+  if (distant) {
+    // Share both instance and vertex buffers. At distance omit trunks and
+    // connect a subset of each ring, preserving the species-specific profile.
+    const start = faces.length;
+    const ring = [0, 1, 3, 4];
+    for (let k = 0; k < ring.length; k++) {
+      const i = ring[k], j = ring[(k + 1) % ring.length];
+      faces.push(i, j, i+5, j, j+5, i+5, i+5, j+5, 10);
+    }
+    geometry.userData.near = { start: 0, count: start };
+    geometry.userData.far = { start, count: faces.length-start };
+    geometry.setDrawRange(0, start);
+  }
   geometry.setIndex(faces);
   return geometry;
 }
@@ -172,6 +185,7 @@ export function makeTreeGeometry() {
 export function buildTreeInstances(tree, bin) {
   const geometry = new THREE.InstancedBufferGeometry();
   geometry.setIndex(tree.index);
+  geometry.setDrawRange(tree.drawRange.start, tree.drawRange.count);
   for (const name of ['position', 'aPart']) geometry.setAttribute(name, tree.getAttribute(name));
   let bytes = 0;
   for (const [name, width] of Object.entries(TREE_ATTRIBUTES)) {

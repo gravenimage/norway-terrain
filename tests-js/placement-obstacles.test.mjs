@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createPlacementObstacles, buildBuildingGrid } from '../src/client/services/placement-obstacles.js';
+import { createPlacementObstacles, buildBuildingGrid, obstacleWindow } from '../src/client/services/placement-obstacles.js';
 
 import { couldBeBlocked, isBlocked } from '../src/client/core/obstacles-query.js';
 
@@ -80,4 +80,29 @@ test('placement includes road margins and rotated building corners in adjacent c
   assert.equal(isBlocked({ buildings }, 9.1, 0), true);
   assert.equal(isBlocked({ buildings }, 9.3, 0), false);
   assert.equal(isBlocked({ buildings }, 6.6, 6.6), false);
+});
+
+test('transferable obstacle windows match regional queries and keep restart data intact', async () => {
+  const { buildRoadGridData } = await import('../src/client/core/road-grid.js');
+  const roads = buildRoadGridData([[-600,30,600,30],[],[],[28,-600,28,600],[]], {
+    centerX:0, centerY:0, src: { xMin:-2500, yMin:-2100, xMax:2500, yMax:2400 },
+  }).placement;
+  const records = {
+    cx: new Float32Array([-2410,301,-90,2290]), cy: new Float32Array([-2000,-300,0,2100]),
+    width: new Float32Array(4).fill(14), length: new Float32Array(4).fill(16),
+    angle: new Float32Array([0,0.3,0.7,1]),
+  };
+  const full = { roads, buildings: buildBuildingGrid(records,4) };
+  for (const x of [0,-2100,2100,0]) {
+    const { data, transfer } = obstacleWindow(full,x,0,400);
+    const local = structuredClone(data,{ transfer });
+    assert.ok(local.roads.gridW < roads.gridW);
+    for (let dx=-450; dx<=450; dx+=15) {
+      for (let y=-450; y<=450; y+=15) {
+        assert.equal(isBlocked(local,x+dx,y), isBlocked(full,x+dx,y));
+        assert.equal(couldBeBlocked(local,x+dx,y), couldBeBlocked(full,x+dx,y));
+      }
+    }
+  }
+  assert.equal(isBlocked(full,0,30), true);
 });

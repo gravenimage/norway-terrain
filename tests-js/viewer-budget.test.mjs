@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { terrainPage } from './terrain-page.mjs';
+import { tinScenery } from './helpers/tin-fixtures.mjs';
+
+// Boot the actual viewer and workers, but serve just one tile and a handful
+// of records. Never fall through to the full regional binaries.
+test('debug drive streams nearby scenery and reports all rendering passes', async t => {
+  const fixtures = new Map();
+  fixtures.set('/viewer.html', await readFile('viewer.html'));
+  const meta = JSON.parse(await readFile('tiles/meta.json'));
+  meta.maxZ = 0;
+  meta.src = { xMin: -18000, xMax: -10000, yMin: 6548000, yMax: 6556000 };
+  fixtures.set('/tiles/meta.json', JSON.stringify(meta));
+  fixtures.set('/tiles/0/0/0.png', await readFile('tiles/0/0/0.png'));
+  fixtures.set('/features.json', JSON.stringify({features: []}));
+  for (const [name,magic] of [['water','WATR'],['canopy','CANO'],['amenities','AMN1']]) {
+    const data = Buffer.alloc(12);
+    data.write(magic);
+    fixtures.set('/'+name+'.bin', data);
+  }
+  const route = Buffer.alloc(64);
+  route.write('E391');
+  route.writeUInt32LE(2,4);
+  route.writeUInt32LE(1,12);
+  new Float32Array(route.buffer, 32, 8).set([-39100,-17800,300,0,-38100,-17800,300,1000]);
+  fixtures.set('/trips.json', JSON.stringify([{ id: 'sample', file: 'sample.bin', title: 'Sample', fromLabel: 'Start', toLabel: 'End' }]));
+  fixtures.set('/sample.bin', route);
+  for (const [name,body] of Object.entries(tinScenery())) fixtures.set('/'+name+'.bin', body);
+  const { page, errors } = await terrainPage(t,0,0,0,'tiles',fixtures);
+  await page.goto(new URL('/viewer.html?debug=1',page.url()).href);
+  try {
+    await page.waitForFunction(() => window.__viewer?.performance &&
+      document.querySelector('[data-rt=trip] option') && !document.querySelector('[data-rt=tp-from]').disabled,
+      null, {timeout:6000});
+    const result = await page.evaluate(() => window.__viewer.performance.benchmark());
+    assert.equal(result.cancelled, false);
+    assert.equal(result.stats.cpu.samples, 300);
+    assert.ok(result.stats.calls.median > 2);
+    assert.ok(result.stats.triangles.median > 0);
+    const stats = await page.evaluate(() => window.__viewer.performance.snapshot());
+    assert.ok(stats.startup.firstHousesMs > 0);
+    assert.ok(stats.startup.nearbyTreesMs > 0);
+    assert.ok(stats.sceneryMiB.samples > 0);
+    assert.ok(await page.evaluate(() => __viewer.groups.treesGroup.userData.placementBytes > 0));
+    assert.deepEqual(await page.evaluate(() => [
+      __viewer.groups.treesGroup.children.length, __viewer.groups.buildingsGroup.children.length,
+    ]), [1,1]);
+  } finally {
+    assert.deepEqual(errors, []);
+  }
+});

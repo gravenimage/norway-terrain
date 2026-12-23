@@ -8,10 +8,10 @@
 
 - `core/load.js` retries transient requests. `ui/progress.js` exposes layer failures and retry actions. Roads, the forest index, labels and the route can start independently. Building data waits for an in-range view. Geology loads on demand.
 - `rendering/render-loop.js` schedules frames on changes. The drive advances the camera before terrain selection and culling. Async work that changes the visible scene must invalidate it. Materials share uniform objects by reference.
-- `rendering/ridge-ink.js` outlines crests using a WebGL 2 depth buffer capped at 1440 × 900. Keep depth meshes paired with their tile uniforms across draw order changes to prevent flicker. WebGL 1 supports hatching only.
-- `terrain/terrain-lod.js` selects a quadtree cover, uses parent textures while children load and recycles meshes. `terrain/road-terrain.js` requests nearby detailed tiles through a single worker. Resident detail replaces the corresponding grid. The same triangles supply driving and placement heights.
-- `features/forest.js` streams canopy and tree cells from packs built by `viewer_packs.py`, falling back to regional binaries. The worker checks roads and buildings via `services/placement-obstacles.js`.
-- The main and TIN viewers share `features/forest-generate.js` and `features/buildings.js`. Keep appearance stable by original record ID and batch variations in the same mesh. The main viewer plants up to 20 trees per seed. TIN controls its own density.
+- `rendering/ridge-ink.js` reuses the WebGL 2 depth pass (up to 1440 × 900) while camera and terrain inputs match. Keep depth meshes paired with their tile uniforms. WebGL 1 supports hatching only.
+- `terrain/terrain-lod.js` selects a quadtree cover, uses parent textures while children load and recycles meshes. `terrain/road-terrain.js` requests nearby detailed tiles through a single worker. Resident detail replaces the corresponding grid. The same triangles supply driving heights, local scenery placement and conservative ridge visibility tests.
+- `features/forest.js` streams canopy and tree cells from packs built by `viewer_packs.py`, falling back to regional binaries. The worker receives a local window of the regional road and building indexes via `services/placement-obstacles.js`.
+- The main and TIN viewers share `features/forest-generate.js` and `features/buildings.js`. Keep appearance stable by original record ID and batch variations in the same mesh. The main viewer generates 1 km tree cells (up to 20 trees per seed) and builds visible 2 km house cells on demand. TIN controls its own density.
 
 ## Coordinates and caches
 
@@ -54,6 +54,7 @@ Run `npm ci` before the JS suites. Browser tests need Playwright Chromium. Run t
 | `npm run test:client` | Browser-free viewer and TIN unit tests |
 | `python -m unittest tests.test_viewer_packs` | Forest packs, HTTP headers and cache discovery |
 | `npm run test:python` | Python pipeline tests via uv, including integration probes with local data |
+| `node --test tests-js/viewer-budget.test.mjs` | Single-tile viewer, workers and repeatable drive with synthetic scenery |
 | `node --test tests-js/scenery-render.test.mjs` | Small WebGL village, road masking, draw calls, triangles and instance bytes |
 | `node --test tests-js/road-render.test.mjs` | Isolated WebGL road render |
 | `node --test tests-js/ink-render.test.mjs` | Hatching, skyline, water and flicker when tiles change order. Requires the combined cache |
@@ -63,4 +64,10 @@ Run `npm ci` before the JS suites. Browser tests need Playwright Chromium. Run t
 | `npm run test:viewer:visual` | Playwright screenshot comparisons |
 | `npm run test:tin` | All five render modes on one real Byrkjedal z6 tile with small scenery fixtures |
 
-The route audit samples every metre, checks 4 m of pavement for at most 5 cm of transverse height variation and reports nominal shoulders separately. The seam check compares adjoining tile edges. For manual checks, try both drives, toggle roads near water, zoom across a shoreline, and confirm scenery returns after moving away and back. Check geology picking and camera persistence when changing coordinates. Use `?debug=1` for frame timings.
+The route audit samples every metre, checks 4 m of pavement for at most 5 cm of transverse height variation and reports nominal shoulders separately. The seam check compares adjoining tile edges. For manual checks, try both drives, toggle roads near water, zoom across a shoreline, and confirm scenery returns after moving away and back. Check geology picking and camera persistence when changing coordinates.
+
+## Performance
+
+Open `viewer.html?debug=1` for frame intervals, CPU time, GPU timing when supported, draw totals and scenery buffer sizes. These sizes exclude driver allocations and are only part of memory use. In the console, `__viewer.performance.snapshot()` reports the last 120 frames and first-load milestones in milliseconds since navigation.
+
+For comparisons, use the same viewport and settings, disable adaptive resolution and select a stopped route. Run `await __viewer.performance.benchmark()` in the console. It drives from the start at 72 km/h for 30 warm-up and 300 measured steps at 1/30 s each, then parks. Compare median and p95 frame intervals on repeated runs. Stop cancels the benchmark.

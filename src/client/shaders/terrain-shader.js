@@ -85,6 +85,7 @@ uniform vec3  uContourColor;
 uniform vec3  uContourBoldColor;
 uniform float uContourOpacity;
 // ----- road overlay uniforms (shared across all terrain materials) -----
+uniform sampler2D uRoadOverview;
 uniform sampler2D uRoadGrid;      // RG float, per-cell (offset, count) into uRoadRefs
 uniform sampler2D uRoadRefs;      // RGBA float, per ref (ax, ay, bx, by) centred world
 uniform sampler2D uRoadCls;       // R8, per ref class (0..4) stored as cls/255
@@ -120,11 +121,12 @@ vec2 _refUV(float i){
   float colF = i - row * w;
   return vec2((colF + 0.5) / w, (row + 0.5) / h);
 }
-float _distSeg(vec2 p, vec2 a, vec2 b){
+float _distSegSquared(vec2 p, vec2 a, vec2 b){
   vec2 d = b - a;
   float L2 = max(dot(d, d), 1e-6);
   float t = clamp(dot(p - a, d) / L2, 0.0, 1.0);
-  return length(p - (a + d * t));
+  vec2 delta = p - (a + d * t);
+  return dot(delta, delta);
 }
 vec3 ramp(float zReal){
   // Rogaland palette: emerald coastal forest → mossy heath → dark upland heath.
@@ -307,40 +309,54 @@ void main(){
   if (!lake && uRoadShow > 0.5 && (uDetailed ? vRoadKind > 0.5 : uRoadReady > 0.5)) {
     vec2 p = vWorld.xy;
     vec2 cf = (p - uRoadOrigin) / uRoadCell;
-    vec2 cellF = floor(cf);
-    float minDist = 1e9;
+    float minDist = 0.0;
     float minClsF = -1.0;
+    float overview = 0.0;
+    float footprint = 0.25;
     if (uDetailed) {
       minClsF = mod(floor(vRoadKind+0.5)-1.0,5.0);
-      minDist = 0.0;
-    } else for (int dy = -1; dy <= 1; dy++) {
-      for (int dx = -1; dx <= 1; dx++) {
-        vec2 c = cellF + vec2(float(dx), float(dy));
-        if (c.x < 0.0 || c.y < 0.0 || c.x >= uRoadGridDims.x || c.y >= uRoadGridDims.y) continue;
-        vec2 cellUV = vec2((c.x + 0.5) / uRoadGridDims.x, (c.y + 0.5) / uRoadGridDims.y);
-        vec2 hdr = texture2D(uRoadGrid, cellUV).rg;
-        float off = hdr.r;
-        float cnt = hdr.g;
-        for (int k = 0; k < 128; k++) {
-          if (float(k) >= cnt) break;
-          float ri = off + float(k);
-          vec2 ruv = _refUV(ri);
-          vec4 s = texture2D(uRoadRefs, ruv);
-          float d = _distSeg(p, s.xy, s.zw);
-          if (d < minDist) {
-            minDist = d;
-            minClsF = floor(texture2D(uRoadCls, ruv).r * 255.0 + 0.5);
+    } else {
+      float dx = length(dFdx(p)), dy = length(dFdy(p));
+      footprint = clamp(dx+dy, 0.25, uRoadCell);
+      overview = smoothstep(0.28, 0.68, min(dx,dy)/uRoadCell);
+      if (overview > 0.0) {
+        float amount = texture2D(uRoadOverview, cf/uRoadGridDims).r;
+        col = mix(col, vec3(0.21,0.20,0.18) * (0.40 + 0.70 * diff), overview * amount);
+      }
+      if (overview < 1.0) {
+        // Segment bounds already include pavement. Check neighbouring
+        // cells only within one pixel plus the motorway shoulder.
+        float pad = min(1.0, (footprint+0.6)/uRoadCell);
+        vec2 first = min(floor(cf-pad), uRoadGridDims-1.0);
+        vec2 last = max(floor(cf+pad), vec2(0.0));
+        float best = 1e15, ref = -1.0;
+        for (int y = 0; y < 3; y++) {
+          if (first.y + float(y) > last.y) break;
+          for (int x = 0; x < 3; x++) {
+            vec2 c = first + vec2(float(x),float(y));
+            if (c.x > last.x) break;
+            if (c.x < 0.0 || c.y < 0.0 || c.x >= uRoadGridDims.x || c.y >= uRoadGridDims.y) continue;
+            vec2 hdr = texture2D(uRoadGrid, (c+0.5)/uRoadGridDims).rg;
+            for (int k = 0; k < 128; k++) {
+              if (float(k) >= hdr.g) break;
+              float ri = hdr.r+float(k);
+              vec4 s = texture2D(uRoadRefs, _refUV(ri));
+              float d = _distSegSquared(p, s.xy, s.zw);
+              if (d < best) { best = d; ref = ri; }
+            }
           }
         }
+        minDist = sqrt(best);
+        if (ref >= 0.0) minClsF = floor(texture2D(uRoadCls, _refUV(ref)).r * 255.0 + 0.5);
       }
     }
-    if (minClsF >= 0.0) {
+    float aaw = clamp(fwidth(minDist), 0.25, footprint);
+    if (minClsF >= 0.0 && minDist <= 7.1 + aaw) {
       int minCls = int(minClsF);
       float halfW = (minCls == 0) ? 6.5 :
                     (minCls == 1) ? 5.0 :
                     (minCls == 2) ? 4.0 :
                     (minCls == 3) ? 3.25 : 2.75;
-      float aaw = max(fwidth(minDist), 0.25);
       float coreT = 1.0 - smoothstep(halfW - aaw, halfW + aaw, minDist);
       vec3 coreCol = (minCls == 0) ? vec3(0.165, 0.165, 0.175) :
                      (minCls == 1) ? vec3(0.180, 0.180, 0.185) :
@@ -357,9 +373,9 @@ void main(){
         float edgeT = (1.0 - smoothstep(edgeHi - aaw, edgeHi + aaw, minDist)) - coreT;
         edgeT = clamp(edgeT, 0.0, 1.0);
         vec3 edgeCol = vec3(0.55, 0.54, 0.50) * (0.40 + 0.70 * diff);
-        col = mix(col, edgeCol, edgeT * 0.85);
+        col = mix(col, edgeCol, edgeT * 0.85 * (1.0-overview));
       }
-      col = mix(col, roadShaded, coreT);
+      col = mix(col, roadShaded, coreT * (1.0-overview));
     }
   }
   // distance fog

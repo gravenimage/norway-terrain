@@ -16,7 +16,7 @@ test('the worker installs a real Fv450 mesh and the terrain shader draws asphalt
     const THREE=await import('three');
     const {createRoadTerrain}=await import('/src/client/terrain/road-terrain.js');
     const {createTerrainMaterial,createCanopyMaterial}=await import('/src/client/rendering/material-factory.js');
-    const {createSharedRoadUniforms}=await import('/src/client/rendering/uniform-bundles.js');
+    const {createSharedRoadUniforms,installRoadGrid}=await import('/src/client/rendering/uniform-bundles.js');
     const pos={x,y,z:300};
     const detail=await new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>reject(new Error('road worker timed out')),10000);
@@ -65,14 +65,25 @@ test('the worker installs a real Fv450 mesh and the terrain shader draws asphalt
     const farRoad=draw(1);
     mesh.geometry=new THREE.PlaneGeometry(1,1,2,2);
     uniforms.uDetailed.value=false;
-    draw(1);
-    return {road,ground,near,far,farRoad,kind:detail.sample(x,y,true).kind,glError:gl.getError()};
+    uniforms.uOriginXY.value.set(x-size/2,y-size/2);
+    const {buildRoadGridData}=await import('/src/client/core/road-grid.js');
+    const src={xMin:x-150,yMin:y-150,xMax:x+150,yMax:y+150};
+    const roads=buildRoadGridData([[x-150,y,x+150,y],[],[],[],[]],{src,centerX:0,centerY:0});
+    installRoadGrid(THREE,uniforms,roads);
+    const gridRoad=draw(1), gridGround=draw(0);
+    // At 80 m per pixel only the baked overview is sampled.
+    camera.zoom=0.25/80;
+    camera.updateProjectionMatrix();
+    const overviewRoad=draw(1), overviewGround=draw(0);
+    return {road,ground,near,far,farRoad,gridRoad,gridGround,overviewRoad,overviewGround,kind:detail.sample(x,y,true).kind,glError:gl.getError()};
   },{x,y,tx,ty,size});
   assert.deepEqual(errors,[]);
   assert.equal(result.glError,0);
   assert.equal(result.kind,3);
   assert.ok(result.road[0]>0);
   assert.notDeepEqual(result.road,result.ground);
+  assert.notDeepEqual(result.gridRoad,result.gridGround);
+  assert.notDeepEqual(result.overviewRoad,result.overviewGround);
   assert.deepEqual(result.near,result.road,'fallback canopy obscures the nearby road');
   assert.notDeepEqual(result.far,result.farRoad,'distant forest cover should remain visible');
 });

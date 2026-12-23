@@ -74,7 +74,7 @@ if (typeof self!=='undefined') self.onmessage=async ({data:{key,url,size}})=>{
     const buffer=await readAsset(url);
     const surface=parseSurface(buffer,size);
     const geometry=prepareGeometry(surface);
-    self.postMessage({key,surface,geometry},[buffer,surface.starts.buffer,surface.refs.buffer,
+    self.postMessage({key,surface,geometry},[buffer,surface.starts.buffer,surface.refs.buffer,surface.floorZ.buffer,
       geometry.positions.buffer,geometry.classes.buffer,geometry.shore.buffer,geometry.faces.buffer,geometry.outline.buffer]);
   } catch (e) {
     self.postMessage({key,error:String(e)});

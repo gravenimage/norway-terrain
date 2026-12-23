@@ -82,13 +82,16 @@ test('streams one at a time, refines ancestors, restores placements and releases
   roads.drape(trees,'iPos',true);
   assert.ok(treePos.getZ(0)<0);
   assert.equal(treePos.getZ(1),11);
+  const version = attr.version;
+  worker.onmessage({data:{surface,geometry:prepareGeometry(surface)}});
+  roads.drape(cell);
+  assert.equal(attr.version,version,'unrelated tile must not upload this cell again');
   roads.update({...view,z:90000},1);
   roads.drape(cell);
   roads.drape(trees,'iPos',true);
   assert.equal(treePos.getZ(0),9);
   assert.equal(attr.getZ(0),9);
   assert.ok(disposed);
-  worker.onmessage({data:{surface,geometry:prepareGeometry(surface)}});
   assert.equal(roads.geometry(33,31),undefined);
   assert.ok(frames>=2);
 });

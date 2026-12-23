@@ -3,10 +3,16 @@ import {createServer} from 'node:http';
 import {chromium} from 'playwright';
 
 /** Serve just one tile and viewer modules, without starting the full viewer. */
-export async function terrainPage(t,tx,ty,size,folder) {
+export async function terrainPage(t,tx,ty,size,folder,fixtures) {
   const key=tx+'_'+ty;
   const server=createServer(async(req,res)=>{
     const path = req.url.split('?')[0];
+    const fixture = fixtures?.get(path);
+    if (fixture) {
+      if (path.endsWith('.html')) res.setHeader('Content-Type','text/html');
+      if (path.endsWith('.png')) res.setHeader('Content-Type','image/png');
+      return res.end(fixture);
+    }
     if (req.url==='/') {
       res.setHeader('Content-Type','text/html');
       return res.end('<script type="importmap">{"imports":{"three":"/vendor/three-0.160.0/build/three.module.min.js","three/addons/":"/vendor/three-0.160.0/examples/jsm/"}}</script>');

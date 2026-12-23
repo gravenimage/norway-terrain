@@ -3,8 +3,7 @@ import test from 'node:test';
 import { open, readFile } from 'node:fs/promises';
 import { openTestPage } from './helpers/viewer-page.mjs';
 
-// Compare the rendered instance count with the source, independent of how
-// many spatial cells the builder partitions this particular dataset into.
+// Check the entire source was indexed but only local render buffers were built.
 async function buildingCount() {
   const file = await open('buildings.bin', 'r');
   try {
@@ -70,8 +69,11 @@ test('stream scenery across route changes, recover failures and defer geology', 
   assert.deepEqual(await options.evaluateAll(rows => rows.map(row => row.value)), tripIds);
   assert.ok(!requests.some(path => /_raster\.bin|faults\.bin|\/(forest|canopy)\.bin/.test(path)));
   assert.ok(requests.some(path => path.includes('/canopy_')));
-  await page.waitForFunction(expected => __viewer.groups.buildingsGroup.children
-    .reduce((total, mesh) => total + mesh.geometry.instanceCount, 0) === expected, buildings);
+  await page.waitForFunction(expected => {
+    const { userData, children } = __viewer.groups.buildingsGroup;
+    return userData.total === expected && userData.pending === 0 && userData.instances > 0 &&
+      userData.instances < expected && children.some(mesh => mesh.visible);
+  }, buildings);
   const treeBytes = () => page.evaluate(() => __viewer.groups.treesGroup.userData.bytes);
   assert.ok(await treeBytes() < 20 * 1024 ** 2);
   await page.locator('[data-rt=trip]').selectOption('byrkjedal');

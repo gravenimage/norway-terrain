@@ -19,6 +19,44 @@ export function createRidgeInk(THREE, renderer) {
     uRidgeViewport: { value: viewport },
   };
   let target;
+  // A stationary camera may render many frames while scenery streams in.
+  // Cache only scalar displacement inputs, never a tile or texture reference.
+  const view = new THREE.Matrix4(), projection = new THREE.Matrix4();
+  const previousTiles = [];
+  let valid = false;
+  renderer.domElement.addEventListener('webglcontextrestored', () => { valid = false; });
+
+  function unchanged(camera, tiles, w, h) {
+    camera.updateMatrixWorld();
+    let same = valid && target.width === w && target.height === h &&
+      view.equals(camera.matrixWorldInverse) && projection.equals(camera.projectionMatrix);
+    view.copy(camera.matrixWorldInverse);
+    projection.copy(camera.projectionMatrix);
+    let i = 0;
+    function check(value) {
+      if (previousTiles[i] !== value) same = false;
+      previousTiles[i++] = value;
+    }
+    for (const { material, geometry } of tiles) {
+      const u = material.uniforms;
+      check(geometry.id);
+      check(u.uHeight.value?.id);
+      check(u.uHeight.value?.version);
+      check(u.uOriginXY.value.x);
+      check(u.uOriginXY.value.y);
+      check(u.uTileSize.value);
+      check(u.uUVScale.value.x);
+      check(u.uUVScale.value.y);
+      check(u.uUVOffset.value.x);
+      check(u.uUVOffset.value.y);
+      check(u.uExag.value);
+      check(u.uMappedWater.value);
+      check(u.uDetailed.value);
+    }
+    if (previousTiles.length !== i) same = false;
+    previousTiles.length = i;
+    return same;
+  }
 
   function prepare(camera, tiles, enabled) {
     viewport.set(0, 0, 0, 0);
@@ -36,6 +74,9 @@ export function createRidgeInk(THREE, renderer) {
       });
       uniforms.uRidgeDepth.value = target.depthTexture;
     }
+    viewport.set(1 / width, 1 / height, h * Math.log1p(camera.far) * camera.projectionMatrix.elements[5] / 2, 1 / h);
+    if (unchanged(camera, tiles, w, h)) return;
+    valid = false;
     target.setSize(w, h);
 
     // Three caches the uniforms object when it compiles a material. Pool order
@@ -59,6 +100,7 @@ export function createRidgeInk(THREE, renderer) {
     try {
       renderer.setRenderTarget(target);
       renderer.render(scene, camera);
+      valid = true;
     } finally {
       renderer.setRenderTarget(previous);
       // A pooled tile can switch from a detailed surface to the shared grid.
@@ -66,8 +108,6 @@ export function createRidgeInk(THREE, renderer) {
       for (const mesh of scene.children) mesh.geometry = null;
       scene.clear();
     }
-    // Convert differences in log depth to approximate slopes per depth texel.
-    viewport.set(1 / width, 1 / height, h * Math.log1p(camera.far) * camera.projectionMatrix.elements[5] / 2, 1 / h);
   }
 
   return { uniforms, prepare };

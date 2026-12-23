@@ -205,7 +205,6 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   const buildingMaterial = createBuildingMaterial(buildingUniforms);
   const buildingSystem = createBuildingSystem({
     roadTerrain,
-    camera,
     invalidate,
     THREE,
     buildingsGroup,

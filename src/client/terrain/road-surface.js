@@ -13,6 +13,9 @@ export function parseSurface(buffer, size) {
   const kinds = new Uint8Array(buffer,12+12*n+12*m,m);
   // Two passes give compact contiguous triangle lists without per-face objects.
   const starts = new Uint32Array(CELLS*CELLS+1);
+  // Every ground triangle contributes its lowest vertex to its entire
+  // bounding box. This underestimates ridge heights, never raises them.
+  const floorZ = new Float32Array(CELLS*CELLS).fill(Infinity);
   let refs;
   for (let pass = 0; pass < 2; pass++) {
     const cursor = pass ? starts.slice() : null;
@@ -23,10 +26,14 @@ export function parseSurface(buffer, size) {
       const x1=cell(Math.max(xyz[a],xyz[b],xyz[c]),size);
       const y0=cell(Math.min(xyz[a+1],xyz[b+1],xyz[c+1]),size);
       const y1=cell(Math.max(xyz[a+1],xyz[b+1],xyz[c+1]),size);
+      const low = Math.min(xyz[a+2], xyz[b+2], xyz[c+2]);
       for (let y=y0; y<=y1; y++) for (let x=x0; x<=x1; x++) {
         const id=y*CELLS+x;
         if (pass) refs[cursor[id]++] = i;
-        else starts[id+1]++;
+        else {
+          starts[id+1]++;
+          if ((kinds[i]&15)<=5 && low<floorZ[id]) floorZ[id]=low;
+        }
       }
     }
     if (!pass) {
@@ -35,7 +42,7 @@ export function parseSurface(buffer, size) {
       refs = new Uint32Array(starts.at(-1));
     }
   }
-  return { xyz, indices, kinds, starts, refs, size };
+  return { xyz, indices, kinds, starts, refs, floorZ, size };
 }
 
 export function sampleSurface(tile, x, y, driving=false) {

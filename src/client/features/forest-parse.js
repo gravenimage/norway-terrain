@@ -19,9 +19,9 @@ export const FOREST_CONTRACT = Object.freeze({
  * Layout is magic TRE1 or TRE2, uint32 record count, then 20-byte TRE1 records
  * or 24-byte TRE2 records with float32 cx/cy/bz/height, uint8 species/jitters,
  * and optional int8 corner deltas scaled by 0.5 m. Returns a plain object with
- * magic, recordBytes, typed-array columns, and 4000 m cell bins of seed indices.
+ * magic, recordBytes, typed-array columns, and bins of seed indices (4 km by default).
  */
-export function parseForestBuffer(buffer) {
+export function parseForestBuffer(buffer, cellSize = FOREST_CONTRACT.cellSizeMetres) {
   const view = new DataView(buffer);
   const magic = readMagic(view, 0, 4);
   if (!FOREST_CONTRACT.magic.includes(magic)) throw new Error('bad magic ' + magic);
@@ -61,8 +61,8 @@ export function parseForestBuffer(buffer) {
       records.d01[i] = tmp.getInt8(o + 22) * FOREST_CONTRACT.cornerDeltaUnitMetres;
       records.d11[i] = tmp.getInt8(o + 23) * FOREST_CONTRACT.cornerDeltaUnitMetres;
     }
-    const gx = Math.floor(cx / FOREST_CONTRACT.cellSizeMetres);
-    const gy = Math.floor(cy / FOREST_CONTRACT.cellSizeMetres);
+    const gx = Math.floor(cx / cellSize);
+    const gy = Math.floor(cy / cellSize);
     const k = gx * 100000 + gy;
     let arr = bins.get(k);
     if (!arr) { arr = []; bins.set(k, arr); }

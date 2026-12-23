@@ -93,6 +93,14 @@ test('ink hatches cliffs and outlines ridges and skyline without marking water',
       uOriginXY: { value: new THREE.Vector2(x - 2 * size, y - 2 * size) },
     }));
     const first = draw(0.75, true, [mesh, distant]);
+    let depthPasses = 0;
+    const render = renderer.render.bind(renderer);
+    renderer.render = (...args) => {
+      if (renderer.getRenderTarget()) depthPasses++;
+      return render(...args);
+    };
+    draw(0.75, true, [mesh, distant]);
+    const reused = depthPasses === 0;
     const reordered = draw(0.75, true, [distant, mesh]);
     let flicker = 0;
     for (let i = 0; i < first.length; i += 4) {
@@ -101,10 +109,12 @@ test('ink hatches cliffs and outlines ridges and skyline without marking water',
     uniforms.uDetailed.value = false;
     mesh.geometry = plane;
     const grid = compare();
-    return { near, grid, flicker, images, glError: gl.getError() };
+    return { near, grid, flicker, images, reused, depthPasses, glError: gl.getError() };
   }, { tx, ty, size, preview });
   assert.deepEqual(errors, []);
   assert.equal(result.glError, 0);
+  assert.ok(result.reused);
+  assert.ok(result.depthPasses > 0);
   assert.equal(result.flicker, 0, 'Changing tile order must not change any pixels');
   for (const [amount, image] of Object.entries(result.images)) {
     await writeFile(process.env.INK_PREVIEW + '-' + amount + '.png', Buffer.from(image.split(',')[1], 'base64'));

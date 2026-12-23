@@ -33,6 +33,7 @@ export function createSharedRoadUniforms(THREE) {
   dummyCls.magFilter = THREE.NearestFilter;
   dummyCls.needsUpdate = true;
   return {
+    uRoadOverview:  { value: dummyCls },
     uRoadGrid:      { value: dummyGrid },
     uRoadRefs:      { value: dummyRefs },
     uRoadCls:       { value: dummyCls },
@@ -50,6 +51,7 @@ export function createSharedRoadUniforms(THREE) {
  */
 export function aliasRoadUniforms(roadUniforms) {
   return {
+    uRoadOverview:  roadUniforms.uRoadOverview,
     uRoadGrid:      roadUniforms.uRoadGrid,
     uRoadRefs:      roadUniforms.uRoadRefs,
     uRoadCls:       roadUniforms.uRoadCls,
@@ -107,6 +109,11 @@ export function installRoadGrid(THREE, uniforms, data) {
     tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.needsUpdate = true;
     return tex;
+  }
+  if (data.overview && uniforms.uRoadOverview) {
+    const overview = texture(data.overview, gridW, gridH, THREE.RedFormat, THREE.UnsignedByteType);
+    overview.minFilter = overview.magFilter = THREE.LinearFilter;
+    uniforms.uRoadOverview.value = overview;
   }
   uniforms.uRoadGrid.value = texture(data.gridData, gridW, gridH, THREE.RGFormat, THREE.FloatType);
   uniforms.uRoadRefs.value = texture(data.refsData, refsTexW, refsTexH, THREE.RGBAFormat, THREE.FloatType);
