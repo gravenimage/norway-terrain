@@ -1,4 +1,5 @@
-import { omitReplacedBuildings, timberPaint } from './stavanger/sites.js';
+import { algardTimber } from './landmarks/algard-sites.js';
+import { nearLandmarks, omitReplacedBuildings, timberPaint } from './landmarks/sites.js';
 import { prepareLayer } from '../services/prepare-layer.js';
 import { buildBuildingGrid } from '../services/placement-obstacles.js';
 import { readAsset } from '../core/load.js';
@@ -120,9 +121,11 @@ export function createBuildingLayer({ THREE, group, uniforms, material, elevatio
       const t = paint ? 0 : records.type[idx];
       const rf = paint ? 1 : records.roof[idx];
       const timber = t === 0 || t === 3;
-      const wall = paint || (timber && (hash & 3) === 0 ? TIMBER[(hash >>> 8) & 3] : WALLS[ci] || WALLS[1]);
-      const roof = paint ? ROOFS[cx<-57035 && (hash&3) ? 4 : 0]
-        : ROOFS[rf === 0 ? (hash >>> 30) % 3 : hash >>> 29];
+      const local = t===0 && cy>-20370 && cy<-18430 ? algardTimber(cx,cy,L,W,H,hash) : null;
+      const wall = local?.wall || paint ||
+        (timber && (hash & 3) === 0 ? TIMBER[(hash >>> 8) & 3] : WALLS[ci] || WALLS[1]);
+      const roof = local?.roof || (paint ? ROOFS[cx<-57035 && (hash&3) ? 4 : 0]
+        : ROOFS[rf === 0 ? (hash >>> 30) % 3 : hash >>> 29]);
       const shade = 0.85 + ((hash >>> 9) & 63) * 0.004;
       const offset = w * 4;
       for (let channel = 0; channel < 3; channel++) {
@@ -261,9 +264,8 @@ export function createBuildingSystem({
       layer.cull(view);
       if (!buildingsGroup.visible) return;
       if (landmarks) return landmarks(view);
-      const p = view.camera.position;
-      if (!loadingLandmarks && Math.hypot(p.x+57600,p.y-1100)<view.rangeMetres+4000) {
-        loadingLandmarks = import('./stavanger/layer.js').then(({createLandmarkLayer}) => {
+      if (!loadingLandmarks && nearLandmarks(view)) {
+        loadingLandmarks = import('./landmarks/layer.js').then(({createLandmarkLayer}) => {
           landmarks = createLandmarkLayer(THREE, buildingsGroup, buildingUniforms, roadTerrain, invalidate);
           invalidate();
         });

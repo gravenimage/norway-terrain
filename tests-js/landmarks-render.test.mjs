@@ -8,7 +8,7 @@ test('landmarks share building controls, draw in one pass per site and release d
   const result=await page.evaluate(async preview => {
     const THREE=await import('three');
     const {createBuildingSystem}=await import('/src/client/features/buildings.js');
-    const {sites,focusLandmark}=await import('/src/client/features/stavanger/sites.js');
+    const {sites,focusLandmark}=await import('/src/client/features/landmarks/sites.js');
     const scene=new THREE.Scene();
     const group=new THREE.Group();
     scene.add(group);
@@ -68,10 +68,27 @@ test('landmarks share building controls, draw in one pass per site and release d
         images[name]=renderer.domElement.toDataURL().split(',')[1];
       }
     }
+    // Approach from far enough out that one town batch replaces its individual meshes.
+    const algard=sites.find(s=>s.id==='algard-kirke');
+    camera.position.set(algard.x,algard.y-8600,2800);
+    camera.lookAt(algard.x,algard.y,130);
+    cull(13000);
+    renderer.render(scene,camera);
+    const distantCalls=renderer.info.render.calls;
+    const town=group.getObjectByName('Ålgård');
+    const vertices=town.geometry.getAttribute('position');
+    const z=vertices.getZ(0);
+    buildings.setExaggeration(2);
+    cull(13000);
+    const delta=vertices.getZ(0)-z;
+    focusLandmark(algard.id,camera,controls,1.4);
+    buildings.setExaggeration(1.4);
+    cull(13000);
+    const close=!town.visible && group.getObjectByName(algard.name)?.visible;
     camera.position.set(0,0,100);
     cull(3500);
     renderer.dispose();
-    return {original,raised,hidden,calls,triangles,pixel:[...pixel],images,remaining:group.children.length};
+    return {original,raised,hidden,distantCalls,delta,close,calls,triangles,pixel:[...pixel],images,remaining:group.children.length};
   },Boolean(process.env.STAVANGER_PREVIEW));
   assert.deepEqual(errors,[]);
   assert.ok(Math.abs(result.original-15.9)<1e-5);
@@ -80,6 +97,9 @@ test('landmarks share building controls, draw in one pass per site and release d
   assert.equal(result.calls,1);
   assert.ok(result.triangles>1000);
   assert.notDeepEqual(result.pixel,[189,210,223,255]);
+  assert.equal(result.distantCalls,1);
+  assert.ok(Math.abs(result.delta-95.2*0.6)<0.001);
+  assert.ok(result.close);
   assert.equal(result.remaining,0);
   if (process.env.STAVANGER_PREVIEW) {
     await mkdir('.smoke',{recursive:true});

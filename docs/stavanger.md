@@ -1,6 +1,6 @@
 # Stavanger landmarks
 
-Select a site under **Controls → Stavanger landmarks** or use a viewer link below with the server on port 8000. **Return to map view** restores the camera from before the first jump.
+Select a site under **Controls → Landmarks → Stavanger** or use a viewer link below with the server on port 8000. **Return to map view** restores the camera from before the first jump.
 
 Footprints and street alignments © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The models approximate exterior forms, heights and finishes from maps and the linked Wikimedia Commons photographs. The viewer uses no downloaded photos. The cathedral uses the restored 2025 east façade.
 

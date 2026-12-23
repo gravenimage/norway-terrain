@@ -56,6 +56,16 @@ export function landmarkMaterial(THREE,uniforms) {
           float strength=col.r>0.9 ? 0.29 : 1.0;
           col*=1.0+strength*fine*(block*0.38+grain*0.1-0.26*mortar);
           col.r+=strength*fine*0.045*block;
+        } else if(kind==6.0 && fine>0.0){
+          vec2 cell=uv/vec2(0.32,0.132);
+          cell.x+=mod(floor(cell.y),2.0)*0.5;
+          float mortar=joint(cell,vec2(0.32,0.132),0.009,aa);
+          float weight=1.0-smoothstep(0.025,0.095,aa);
+          col*=1.0+weight*(noiseAt(floor(cell))-0.5)*0.34;
+          col=mix(col,vec3(0.85,0.79,0.68),weight*mortar*0.45);
+        } else if(kind==7.0){
+          vec2 cell=uv/vec2(0.44,0.47);
+          col=mix(col,vec3(0.86,0.87,0.8),fine*joint(cell,vec2(0.44,0.47),0.023,aa));
         } else if(kind==2.0 || kind==4.0){
           vec2 size=kind==2.0 ? vec2(0.54,0.32) : vec2(4.1,0.19);
           col*=1.0-0.38*fine*joint(uv/size,size,0.014,aa);

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sites, timberPaint } from '../src/client/features/stavanger/sites.js';
-import { buildLandmark } from '../src/client/features/stavanger/layer.js';
+import { sites, timberPaint, towns } from '../src/client/features/landmarks/sites.js';
+import { algardTimber, algardSites } from '../src/client/features/landmarks/algard-sites.js';
+import { buildLandmark } from '../src/client/features/landmarks/layer.js';
 import { parseBuildingsBuffer,prepareBuildings } from '../src/client/features/buildings.js';
 
 test('Stavanger models replace only selected render records and retain forest exclusions',()=>{
@@ -24,6 +25,21 @@ test('Stavanger models replace only selected render records and retain forest ex
   assert.ok(grid);
 });
 
+test('Ålgård omits the two hall surveys and petrol canopy while keeping nearby houses',()=>{
+  const data=new ArrayBuffer(8+32*(algardSites.length+3));
+  new Uint8Array(data).set(new TextEncoder().encode('BLD1'));
+  new DataView(data).setUint32(4,algardSites.length+3,true);
+  const rows=algardSites.map(({x,y,length,width,z})=>[x,y,z,length,width,5]);
+  rows.push([-51893.0,-18899.6,159.2,88.1,46.2,5],[-53268.7,-19191.4,92.6,22.4,16,5],
+    [-53378,-19550,97,12,9,5]);
+  rows.forEach((row,i)=>new Float32Array(data,8+32*i,8).set(row));
+  const {bins}=prepareBuildings(data);
+  assert.deepEqual(bins.flatMap(b=>[...b.ids]),[rows.length-1]);
+  assert.ok(algardTimber(-53378,-19550,12,9,5,3));
+  assert.equal(algardTimber(-53378,-19550,45,22,7,3),undefined);
+  assert.equal(algardTimber(-56761,3638,12,9,5,3),undefined);
+});
+
 test('street colours respect building size and district boundaries',()=>{
   assert.deepEqual(timberPaint(-57185,4060,14,10,8,3),[240,235,226]);
   assert.deepEqual(timberPaint(-56803,4063,30,16,7,3),[157,39,26]);
@@ -34,6 +50,10 @@ test('street colours respect building size and district boundaries',()=>{
 
 test('each landmark has finite local geometry and bounded near and distant costs',()=>{
   assert.equal(new Set(sites.map(s=>s.id)).size,sites.length);
+  for (const town of towns) checkGeometry(town);
+});
+
+function checkGeometry({name,sites}) {
   let near=0,far=0;
   for (const site of sites) {
     for (const detail of [false,true]) {
@@ -46,5 +66,5 @@ test('each landmark has finite local geometry and bounded near and distant costs
       else far+=positions.length/9;
     }
   }
-  assert.ok(near<30000 && far<6500,JSON.stringify({near,far}));
-});
+  assert.ok(near<30000 && far<6500,JSON.stringify({name,near,far}));
+}

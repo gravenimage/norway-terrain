@@ -1,10 +1,15 @@
-import { sites, focusLandmark } from '../features/stavanger/sites.js';
+import { towns, sites, focusLandmark } from '../features/landmarks/sites.js';
 
 // Keep one return point across jumps. A tour never replaces the saved map view.
 export function attachLandmarkPicker({ camera, controls, appState, roadTripSystem, invalidate }) {
   const select=document.getElementById('landmark');
   if (!select) return () => false;
-  for (const {name,id} of sites) select.add(new Option(name,id));
+  for (const town of towns) {
+    const group=document.createElement('optgroup');
+    group.label=town.name;
+    for (const {name,id} of town.sites) group.append(new Option(name,id));
+    select.append(group);
+  }
   let previous;
   function jump(id) {
     if (!id && previous) {
@@ -15,7 +20,7 @@ export function attachLandmarkPicker({ camera, controls, appState, roadTripSyste
       camera.updateProjectionMatrix();
       controls.update();
       previous=null;
-      select.options[0].text='Stavanger landmarks…';
+      select.options[0].text='Landmarks…';
     } else if (id) {
       previous ??= { position:camera.position.clone(), target:controls.target.clone(),
         minDistance:controls.minDistance, near:camera.near };

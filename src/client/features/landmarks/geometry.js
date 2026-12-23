@@ -1,6 +1,6 @@
 // Local metres, Z up. One non-indexed mesh per site, including its trim.
 // Surfaces are encoded in the fourth byte of the colour attribute.
-export const STONE = 1, TILE = 2, GLASS = 3, BOARDS = 4, GRID = 5;
+export const STONE = 1, TILE = 2, GLASS = 3, BOARDS = 4, GRID = 5, BRICK = 6, SASH = 7;
 export const slate = 0x39434d, copper = 0x69a498, gold = 0xe3b351;
 export const white = 0xf4f1e7, glass = 0x203643, iron = 0x232930;
 export const sides = [-1, 1];
