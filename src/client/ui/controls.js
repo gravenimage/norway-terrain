@@ -37,6 +37,7 @@ export function attachControls({ appState, rebuildPlane, getSegments }) {
   }
 
   bindSlider(SLIDER_IDS.exag, 'exag');
+  bindSlider(SLIDER_IDS.ink, 'ink', percent => percent / 100);
   bindSlider(SLIDER_IDS.sse, 'ssePx');
   bindSlider(SLIDER_IDS.drape, 'drape');
   bindSlider(SLIDER_IDS.bldRange, 'buildingRange', (km) => km * 1000);
@@ -85,6 +86,7 @@ export function attachControls({ appState, rebuildPlane, getSegments }) {
    */
   const labelMap = {
     exag: [DISPLAY_IDS.exag, (v) => v.toFixed(2)],
+    ink: [DISPLAY_IDS.ink, v => Math.round(v * 100) + '%'],
     ssePx: [DISPLAY_IDS.sse, (v) => v.toFixed(1)],
     segments: [DISPLAY_IDS.seg, (v) => String(v)],
     drape: [DISPLAY_IDS.drape, (v) => String(v)],

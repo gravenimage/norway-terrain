@@ -53,6 +53,7 @@ Run `npm ci` before the JS suites. Browser tests need Playwright Chromium. Run t
 | `python -m unittest tests.test_viewer_packs` | Forest packs, HTTP headers and cache discovery |
 | `npm run test:python` | Python pipeline tests via uv, including integration probes with local data |
 | `node --test tests-js/road-render.test.mjs` | Isolated WebGL road render |
+| `node --test tests-js/ink-render.test.mjs` | Hillside shading and water on one tile from the combined cache, in grid and detailed modes |
 | `npm run test:roads` | Both drives and seams in the roads-only cache |
 | `npm run test:lakes` | Same audits on the combined cache and an isolated Mosvatnet WebGL render |
 | `npm run test:viewer`, `npm run test:stream:browser` | Main viewer boot, controls, streaming and recovery |

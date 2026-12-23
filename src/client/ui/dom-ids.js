@@ -7,6 +7,7 @@
  */
 export const SLIDER_IDS = Object.freeze({
   exag: 'exag',
+  ink: 'ink',
   sse: 'sse',
   seg: 'seg',
   drape: 'drape',
@@ -22,6 +23,7 @@ export const SLIDER_IDS = Object.freeze({
  */
 export const DISPLAY_IDS = Object.freeze({
   exag: 'exagv',
+  ink: 'inkv',
   sse: 'ssev',
   seg: 'segv',
   drape: 'drapev',

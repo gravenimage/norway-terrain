@@ -74,6 +74,7 @@ uniform float uQuatShow;
 uniform float uQuatPalN;
 uniform vec4 uGeoBBox;        // xMin, yMin, xMax-xMin, yMax-yMin (centred world)
 uniform float uGeoOpacity;
+uniform float uHillsideInk;
 // ----- contour uniforms (shared across all terrain materials) -----
 uniform float uContourShow;       // 0 or 1
 uniform float uContourInterval;   // metres (real world)
@@ -137,6 +138,46 @@ vec3 ramp(float zReal){
   if (zReal < 320.0) return c3;
   return c4;
 }
+// Two projections keep the marks running down the face on either side of
+// a valley. Each pen stroke has its own offset, length and taper.
+const vec2 nibTilt = vec2(0.18, -0.13);
+vec2 penStrokes(vec3 p, vec2 pixelWidth) {
+  vec2 pen = p.xy + p.z * nibTilt;
+  pen += 0.32 * sin(p.z * 0.46 + p.xy * 0.29) + 0.036 * sin(p.z * 1.7 + p.xy);
+  vec2 id = floor(pen);
+  vec2 seed = fract(id * 0.1031);
+  seed = fract(seed * (seed + 33.33) * (seed + 7.11));
+  vec2 t = fract(p.z / (3.0 + 6.0 * seed) + seed * 13.7);
+  vec2 pressure = smoothstep(0.03, 0.15, t) * (1.0 - smoothstep(0.24 + 0.34 * seed, vec2(0.94), t));
+  vec2 offset = abs(fract(pen) - 0.5 + 0.43 * (seed - 0.5));
+  vec2 radius = (0.055 + 0.115 * seed) * pressure;
+  vec2 aa = max(pixelWidth * 0.55, vec2(0.002));
+  vec2 line = 1.0 - smoothstep(radius - aa, radius + aa, offset);
+  return line * pressure * (1.0 - smoothstep(0.23, 0.46, pixelWidth));
+}
+
+vec3 inkHillside(vec3 color, vec3 normal, float light, float slope) {
+  vec3 eye = normalize(cameraPosition - vWorld);
+  vec3 dx = dFdx(vWorld), dy = dFdy(vWorld);
+  // Project out depth so a change of facet doesn't change the drawing scale.
+  float metresPerPixel = max(length(cross(dx, eye)), 0.01);
+  float amount = uHillsideInk * smoothstep(0.14, 0.47, slope);
+  if (amount <= 0.0 || vRoadKind > 0.5 || vH < 1.0) return color;
+
+  // Cross-fade fixed world-space spacings as we zoom. Continuous scaling
+  // would make lines slide along the ground during a drive.
+  float level = log2(metresPerPixel * 8.5);
+  float spacing = exp2(floor(level));
+  vec2 width = abs(dx.xy + dx.z * nibTilt) + abs(dy.xy + dy.z * nibTilt);
+  vec2 strokes = mix(penStrokes(vWorld / spacing, width / spacing),
+                     penStrokes(vWorld / (2.0 * spacing), width / (2.0 * spacing)),
+                     smoothstep(0.18, 0.82, fract(level)));
+  float hatch = mix(strokes.x, strokes.y, smoothstep(-0.23, 0.23, abs(normal.x) - abs(normal.y)));
+  float rim = 1.0 - smoothstep(0.03, 0.26, abs(dot(normal, eye)));
+  float ink = max(rim, hatch * (1.0 - 0.22 * light));
+  return mix(color, vec3(0.028, 0.036, 0.055), amount * ink);
+}
+
 void main(){
   #include <logdepthbuf_fragment>
   vec3 N;
@@ -182,6 +223,9 @@ void main(){
 
   if (havg < 1.0) base = vec3(0.10, 0.18, 0.28);
   vec3 col = base * (0.40 + 0.70 * diff);
+  if (uHillsideInk > 0.0 && uBedShow < 0.5 && uQuatShow < 0.5) {
+    col = inkHillside(col, N, diff, slope);
+  }
   // --- geology overlay (raster-textured, no separate mesh, no pokethrough) ---
   if (uBedShow > 0.5) {
     vec4 g = sampleGeo(uBedTex, uBedPalette, uBedPalN, vWorld.xy);

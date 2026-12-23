@@ -14,6 +14,7 @@ test('viewer loads, renders terrain, and exposes expected UI controls', async (t
     fpsText: document.getElementById('fps')?.textContent || '',
     controls: [
       'exag',
+      'ink',
       'sse',
       'seg',
       'showRoads',
@@ -52,6 +53,8 @@ test('core UI controls update layer visibility and display values', async (t) =>
   const { page, viewerUrl, errors } = await openTestPage(t, { port: 8785 });
   await loadViewer(page, viewerUrl);
 
+  await page.locator('#ink').fill('0');
+  assert.equal(await page.locator('#inkv').textContent(), '0%');
   await page.locator('#exag').evaluate((input) => {
     input.value = '2.0';
     input.dispatchEvent(new Event('input', { bubbles: true }));

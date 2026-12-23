@@ -47,7 +47,7 @@ import { createGeologySystem } from './overlays/geology.js';
 import { attachIdentifyHandlers } from './overlays/identify.js';
 import { createRoadSystem } from './overlays/roads.js';
 import { attachControls } from './ui/controls.js';
-import { validateDomIds } from './ui/dom-ids.js';
+import { SLIDER_IDS, validateDomIds } from './ui/dom-ids.js';
 import { createProgressTracker } from './ui/progress.js';
 import { createPlacementObstacles } from './services/placement-obstacles.js';
 import { createRoadTripSystem } from './features/roadtrip.js';
@@ -157,6 +157,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   // uniforms in response to state changes.
   const appState = createAppState({
     exag: DEFAULT_EXAGGERATION,
+    ink: (document.getElementById(SLIDER_IDS.ink)?.valueAsNumber ?? 0) / 100,
     ssePx: DEFAULT_SSE_PX,
     segments: DEFAULT_SEGMENTS,
     drape: DEFAULT_DRAPE_OFFSET_METRES,
@@ -325,6 +326,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
 
   // Shared contour uniforms — same sharing pattern as geology.
   const contourUniforms = createSharedContourUniforms(THREE);
+  const hillsideInk = { value: appState.get('ink') };
   
   /**
    * Creates one terrain material with per-tile uniforms plus shared overlay uniforms by reference. Overlay uniforms are mutated in place elsewhere so every material observes the same geology, contour, and road state.
@@ -356,6 +358,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
         uQuatPalN:    geoUniforms.uQuatPalN,
         uGeoBBox:     geoUniforms.uGeoBBox,
         uGeoOpacity:  geoUniforms.uGeoOpacity,
+        uHillsideInk:      hillsideInk,
         // contour overlay (shared-by-reference):
         uContourShow:      contourUniforms.uContourShow,
         uContourInterval:  contourUniforms.uContourInterval,
@@ -594,6 +597,10 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
       }
       case 'geoOpacity': {
         geologySystem.setOpacity(value);
+        break;
+      }
+      case 'ink': {
+        hillsideInk.value = value;
         break;
       }
       case 'showContours': {
