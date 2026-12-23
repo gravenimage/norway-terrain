@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { sites, timberPaint } from '../src/client/features/stavanger/sites.js';
+import { buildLandmark } from '../src/client/features/stavanger/layer.js';
+import { parseBuildingsBuffer,prepareBuildings } from '../src/client/features/buildings.js';
+
+test('Stavanger models replace only selected render records and retain forest exclusions',()=>{
+  const rows=[
+    [-56761.5,3638.1,10.6,65.9,22.2,5],
+    [-56761.3,3638.2,10.6,6,8,3],
+    [-56636.2,4109.6,0,15.1,14.9,5],
+    [-55872.7,3413.9,24.4,60.8,41.1,5],
+  ];
+  const data=new ArrayBuffer(8+32*rows.length);
+  new Uint8Array(data).set(new TextEncoder().encode('BLD1'));
+  new DataView(data).setUint32(4,rows.length,true);
+  rows.forEach((row,i)=>new Float32Array(data,8+32*i,8).set(row));
+  const raw=parseBuildingsBuffer(data);
+  assert.equal([...raw.bins.values()].flat().length,rows.length);
+  const {bins,grid,n}=prepareBuildings(data);
+  assert.equal(n,rows.length);
+  assert.deepEqual(bins.flatMap(b=>[...b.ids]),[1]);
+  assert.ok(bins.every(b=>Number.isFinite(b.radius)));
+  assert.ok(grid);
+});
+
+test('street colours respect building size and district boundaries',()=>{
+  assert.deepEqual(timberPaint(-57185,4060,14,10,8,3),[240,235,226]);
+  assert.deepEqual(timberPaint(-56803,4063,30,16,7,3),[157,39,26]);
+  assert.notDeepEqual(timberPaint(-56822,4006,16,8,10,1),timberPaint(-56822,4006,16,8,10,2));
+  assert.equal(timberPaint(-56900,3887,74,22,16,1),undefined);
+  assert.equal(timberPaint(-56761,3638,15,6,10,1),undefined);
+});
+
+test('each landmark has finite local geometry and bounded near and distant costs',()=>{
+  assert.equal(new Set(sites.map(s=>s.id)).size,sites.length);
+  let near=0,far=0;
+  for (const site of sites) {
+    for (const detail of [false,true]) {
+      const {positions,paint}=buildLandmark(site,detail);
+      assert.ok(positions.length>0 && positions.length%9===0,site.name);
+      assert.ok(positions.every(x=>Number.isFinite(x) && Math.abs(x)<115),site.name);
+      assert.equal(paint.length,positions.length/3*4,site.name);
+      assert.ok(paint.every(x=>Number.isInteger(x) && x>=0 && x<256),site.name);
+      if (detail) near+=positions.length/9;
+      else far+=positions.length/9;
+    }
+  }
+  assert.ok(near<30000 && far<6500,JSON.stringify({near,far}));
+});

@@ -60,6 +60,15 @@ test('debug drive streams nearby scenery and reports all rendering passes', asyn
     assert.deepEqual(await page.evaluate(() => [
       __viewer.groups.treesGroup.children.length, __viewer.groups.buildingsGroup.children.length,
     ]), [1,1]);
+    const start = await page.evaluate(() => __viewer.camera.position.toArray());
+    await page.selectOption('#landmark','domkirken');
+    await page.waitForFunction(() => __viewer.groups.buildingsGroup.getObjectByName('Stavanger domkirke')?.visible,
+      null,{timeout:5000});
+    await page.selectOption('#landmark','valberg');
+    assert.ok(await page.evaluate(() => Math.abs(__viewer.controls.target.y-3914.3)<0.01));
+    await page.selectOption('#landmark','');
+    const end = await page.evaluate(() => __viewer.camera.position.toArray());
+    assert.ok(end.every((v,i)=>Math.abs(v-start[i])<0.01));
   } finally {
     assert.deepEqual(errors, []);
   }

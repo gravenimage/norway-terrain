@@ -13,6 +13,7 @@
 - `terrain/terrain-lod.js` selects a quadtree cover, uses parent textures while children load and recycles meshes. `terrain/road-terrain.js` requests nearby detailed tiles through a single worker. Resident detail replaces the corresponding grid. The same triangles supply driving heights, local scenery placement and conservative ridge visibility tests.
 - `features/forest.js` streams canopy and tree cells from packs built by `viewer_packs.py`, falling back to regional binaries. The worker receives a local window of the regional road and building indexes via `services/placement-obstacles.js`.
 - The main and TIN viewers share `features/forest-generate.js` and `features/buildings.js`. Keep appearance stable by original record ID and batch variations in the same mesh. The main viewer generates 1 km tree cells (up to 20 trees per seed) and builds visible 2 km house cells on demand. TIN controls its own density.
+- The main viewer loads `features/stavanger/layer.js` near the city. `sites.js` matches BLD1 centres and dimensions, retaining tree obstacles. After refreshing BLD1 check [landmark placements](stavanger.md) for duplicates.
 
 ## Coordinates and caches
 
@@ -57,6 +58,7 @@ Run `npm ci` before the JS suites. Browser tests need Playwright Chromium. Run t
 | `npm run test:python` | Python pipeline tests via uv, including integration probes with local data |
 | `node --test tests-js/viewer-budget.test.mjs` | Single-tile viewer, workers and repeatable drive with synthetic scenery |
 | `node --test tests-js/scenery-render.test.mjs` | Small WebGL village, road masking, draw calls, triangles and instance bytes |
+| `node --test tests-js/landmarks-render.test.mjs` | Cathedral rendering, camera, draping and eviction. Set `STAVANGER_PREVIEW=1` for local images |
 | `node --test tests-js/road-render.test.mjs` | Isolated WebGL road render |
 | `node --test tests-js/ground-render.test.mjs` | Ground painting, camera movement and protected surfaces. Requires the combined cache |
 | `node --test tests-js/ink-render.test.mjs` | Hatching, skyline, water and flicker when tiles change order. Requires the combined cache |

@@ -20,6 +20,7 @@ import {
   MIN_CANOPY_LOD_LO_METRES,
   TREE_CANOPY_FADE_WIDTH_METRES,
 } from './core/constants.js';
+import { attachLandmarkPicker } from './ui/landmark-picker.js';
 import { restoreCamera, saveCamera } from './rendering/camera-persistence.js';
 import { createCompass } from './rendering/compass.js';
 import { createViewerScene } from './rendering/scene.js';
@@ -131,6 +132,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   
   // ---------- persist camera + target across reloads ----------
   const CAM_STORAGE_KEY = CAMERA_STORAGE_KEY;
+  let touringLandmarks = () => false;
   restoreCamera({ camera, controls, storageKey: CAM_STORAGE_KEY });
   
   let _camSaveTimer = 0;
@@ -138,7 +140,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
    * Persists the current camera and target using the legacy storage shape shared with camera-persistence tests.
    */
   function _saveCameraNow(){
-    saveCamera({ camera, controls, storageKey: CAM_STORAGE_KEY });
+    if (!touringLandmarks()) saveCamera({ camera, controls, storageKey: CAM_STORAGE_KEY });
   }
   /**
    * Throttles camera saves during interaction while preserving a final beforeunload save path.
@@ -656,6 +658,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   roadTripSystem.attachInput();
   roadTripSystem.load();
   attachRoadTripPanel({ roadTripSystem });
+  touringLandmarks = attachLandmarkPicker({ camera, controls, appState, roadTripSystem, invalidate });
 
   // Start the worker handshake and the route before terrain refinement fills the queue.
   layerLoader(progressTracker, 'Forest index', () => forestSystem.load())();

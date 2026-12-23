@@ -1,3 +1,4 @@
+import { omitReplacedBuildings, timberPaint } from './stavanger/sites.js';
 import { prepareLayer } from '../services/prepare-layer.js';
 import { buildBuildingGrid } from '../services/placement-obstacles.js';
 import { readAsset } from '../core/load.js';
@@ -106,8 +107,6 @@ export function createBuildingLayer({ THREE, group, uniforms, material, elevatio
       const W = records.width[idx];
       const H = records.height[idx];
       const a = records.angle[idx];
-      const t = records.type[idx];
-      const rf = records.roof[idx];
       const ci = records.color[idx];
       iPos[w * 3 + 0] = cx; iPos[w * 3 + 1] = cy; iPos[w * 3 + 2] = bz - sink;
       iSize[w * 3 + 0] = L; iSize[w * 3 + 1] = W; iSize[w * 3 + 2] = H;
@@ -116,13 +115,18 @@ export function createBuildingLayer({ THREE, group, uniforms, material, elevatio
       const key = Math.imul(idx + 1, 0x9e3779b1);
       const hash = Math.imul(key ^ (key >>> 16), 0x85ebca6b) >>> 0;
       const style = (hash >>> 16) & 7;
+      const paint = cx>-57400 && cx<-56700 && cy>3740 && cy<4260
+        ? timberPaint(cx,cy,L,W,H,hash) : null;
+      const t = paint ? 0 : records.type[idx];
+      const rf = paint ? 1 : records.roof[idx];
       const timber = t === 0 || t === 3;
-      const wall = timber && (hash & 3) === 0 ? TIMBER[(hash >>> 8) & 3] : WALLS[ci] || WALLS[1];
-      const roof = ROOFS[rf === 0 ? (hash >>> 30) % 3 : hash >>> 29];
+      const wall = paint || (timber && (hash & 3) === 0 ? TIMBER[(hash >>> 8) & 3] : WALLS[ci] || WALLS[1]);
+      const roof = paint ? ROOFS[cx<-57035 && (hash&3) ? 4 : 0]
+        : ROOFS[rf === 0 ? (hash >>> 30) % 3 : hash >>> 29];
       const shade = 0.85 + ((hash >>> 9) & 63) * 0.004;
       const offset = w * 4;
       for (let channel = 0; channel < 3; channel++) {
-        iWallColor[offset + channel] = wall[channel] * shade;
+        iWallColor[offset + channel] = Math.min(255,wall[channel] * shade);
         iRoofColor[offset + channel] = roof[channel] * shade;
       }
       iWallColor[offset + 3] = t * 8 + style;
@@ -250,8 +254,21 @@ export function createBuildingSystem({
     THREE, group: buildingsGroup, uniforms: buildingUniforms, material: buildingMaterial,
     elevationMax, roadTerrain, invalidate,
   });
+  let landmarks, loadingLandmarks;
   return {
     ...layer,
+    cull(view) {
+      layer.cull(view);
+      if (!buildingsGroup.visible) return;
+      if (landmarks) return landmarks(view);
+      const p = view.camera.position;
+      if (!loadingLandmarks && Math.hypot(p.x+57600,p.y-1100)<view.rangeMetres+4000) {
+        loadingLandmarks = import('./stavanger/layer.js').then(({createLandmarkLayer}) => {
+          landmarks = createLandmarkLayer(THREE, buildingsGroup, buildingUniforms, roadTerrain, invalidate);
+          invalidate();
+        });
+      }
+    },
     async load() {
       const [{ makeHouseGeometry }, { n, records, bins, grid }] = await Promise.all([
         import('./geometry-builders.js'),
@@ -267,7 +284,9 @@ export function createBuildingSystem({
 }
 
 export function prepareBuildings(buffer) {
-  const { n, records, bins } = parseBuildingsBuffer(buffer, 2000);
+  const cellSize = 2000;
+  const { n, records, bins } = parseBuildingsBuffer(buffer, cellSize);
+  omitReplacedBuildings(records, bins, cellSize);
   const areas = [];
   for (const ids of bins.values()) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, height = 0, top = 0;

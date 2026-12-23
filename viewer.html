@@ -19,6 +19,8 @@
     font:12px/1.35 system-ui,sans-serif;
   }
   #help { padding:8px 10px; background:rgba(0,0,0,.55); border-radius:6px; font-size:12px; line-height:1.4; max-width:280px; }
+  #landmark { display:block; margin:5px 0; width:100%; padding:3px 4px; font:inherit;
+    color:#cfe3ff; background:#0c1626; border:1px solid rgba(120,180,255,.3); border-radius:4px; }
   canvas { display:block; }
   label { display:block; margin-top:4px; }
 
@@ -69,6 +71,9 @@
     <label><input id="showRoads" type="checkbox" checked> roads</label>
     <label><input id="showTowns" type="checkbox" checked> kommune boundaries</label>
     <label><input id="showBld" type="checkbox" checked> buildings</label>
+    <select id="landmark" aria-label="Stavanger landmarks">
+      <option value="">Stavanger landmarks…</option>
+    </select>
     <label><input id="showTrees" type="checkbox" checked> forest / trees</label>
     <label><input id="showLabels" type="checkbox" checked> place labels</label>
     <label><input id="showTileEdges" type="checkbox"> tile edges</label>
