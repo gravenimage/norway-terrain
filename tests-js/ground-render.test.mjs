@@ -120,7 +120,36 @@ test('open ground has stable colour variation without changing water or geology'
     mesh.geometry = new THREE.PlaneGeometry(512,512).translate(300,300,100);
     mesh.geometry.setAttribute('aRoadKind',new THREE.Float32BufferAttribute([3,3,3,3],1));
     const asphalt = draw(1), flat = draw(0);
-    return { changed, water, changedWater, drift, error: error/(w*h), roadChanged: asphalt.some((c,i) => c!==flat[i]), geologyChanged: geo.some((c,i) => c!==plain[i]),
+    // A level plain isolates the pigment from topography. Compare pixels
+    // one full field-mask period apart, both east-west and north-south.
+    uniforms.uFogNear.value=65000;
+    uniforms.uFogFar.value=208000;
+    const period = preview ? 112 : 48;
+    const step = 1373 / period;
+    camera = new THREE.OrthographicCamera(-w/2*step,w/2*step,h/2*step,-h/2*step,1,18000);
+    camera.position.set(x,y,4000);
+    mesh.geometry = new THREE.PlaneGeometry(w*step+10,h*step+10).translate(0,0,60);
+    const aerial = draw(0.75,'aerial');
+    let horizontal=0, vertical=0, mean=0, variance=0;
+    for (let j=0;j<h;j++) {
+      for (let i=0;i<w;i++) {
+        const pos=4*(j*w+i), red=aerial[pos];
+        mean+=red;
+        variance+=red*red;
+        if (i>=period) horizontal+=(red-aerial[pos-4*period])**2;
+        if (j>=period) vertical+=(red-aerial[pos-4*w*period])**2;
+      }
+    }
+    variance=variance/(w*h)-(mean/(w*h))**2;
+    // Normalized mean squared difference gives zero similarity for unrelated patches.
+    const repeat = [horizontal/((w-period)*h),vertical/(w*(h-period))].map(d=>1-d/(2*variance));
+    if (preview) {
+      camera.zoom=0.3;
+      camera.updateProjectionMatrix();
+      mesh.geometry.scale(4,4,1);
+      draw(0.75,'regional');
+    }
+    return { repeat, variance, changed, water, changedWater, drift, error: error/(w*h), roadChanged: asphalt.some((c,i) => c!==flat[i]), geologyChanged: geo.some((c,i) => c!==plain[i]),
       cliffChanged: cliff.some((c,i) => c!==grey[i]),
       levelChanged: still.some((c,i) => c!==off[i]),
       gridChanged: gridPaint.some((c,i) => c!==gridBase[i]),
@@ -130,6 +159,8 @@ test('open ground has stable colour variation without changing water or geology'
     await writeFile(process.env.GROUND_PREVIEW + '-' + name + '.png', Buffer.from(image.split(',')[1], 'base64'));
   }
   delete result.images;
+  assert.ok(result.variance > 60, 'Aerial contrast was lost');
+  assert.ok(result.repeat.every(r => Math.abs(r) < 0.4), JSON.stringify(result.repeat));
   assert.deepEqual(errors, []);
   assert.equal(result.glError, 0);
   assert.equal(result.calls, 1);

@@ -8,7 +8,7 @@
 
 - `core/load.js` retries transient requests. `ui/progress.js` exposes layer failures and retry actions. Roads, the forest index, labels and the route can start independently. Building data waits for an in-range view. Geology loads on demand.
 - `rendering/render-loop.js` schedules frames on changes. The drive advances the camera before terrain selection and culling. Async work that changes the visible scene must invalidate it. Materials share uniform objects by reference.
-- `rendering/ground-pattern.js` generates one shared mask. `shaders/ground-glsl.js` samples it in world metres to keep brushwork aligned across terrain tiles and detail levels.
+- `rendering/ground-pattern.js` generates one shared mask. `shaders/ground-glsl.js` samples it in world metres. A rotated, coarse sample bends the fields and varies their colour across valleys without moving the pattern as the camera zooms.
 - `rendering/ridge-ink.js` reuses the WebGL 2 depth pass (up to 1440 × 900) while camera and terrain inputs match. Keep depth meshes paired with their tile uniforms. WebGL 1 supports hatching only.
 - `terrain/terrain-lod.js` selects a quadtree cover, uses parent textures while children load and recycles meshes. `terrain/road-terrain.js` requests nearby detailed tiles through a single worker. Resident detail replaces the corresponding grid. The same triangles supply driving heights, local scenery placement and conservative ridge visibility tests.
 - `features/forest.js` streams canopy and tree cells from packs built by `viewer_packs.py`, falling back to regional binaries. The worker receives a local window of the regional road and building indexes via `services/placement-obstacles.js`.
@@ -61,7 +61,7 @@ Run `npm ci` before the JS suites. Browser tests need Playwright Chromium. Run t
 | `node --test tests-js/scenery-render.test.mjs` | Small WebGL village, road masking, draw calls, triangles and instance bytes |
 | `node --test tests-js/landmarks-render.test.mjs` | Camera, draping, batching, turbines and eviction. Set `STAVANGER_PREVIEW=1` for local images |
 | `node --test tests-js/road-render.test.mjs` | Isolated WebGL road render |
-| `node --test tests-js/ground-render.test.mjs` | Ground painting, camera movement and protected surfaces. Requires the combined cache |
+| `node --test tests-js/ground-render.test.mjs` | Ground painting, aerial repetition, camera movement and protected surfaces. Requires the combined cache |
 | `node --test tests-js/ink-render.test.mjs` | Hatching, skyline, water and flicker when tiles change order. Requires the combined cache |
 | `npm run test:roads` | Both drives and seams in the roads-only cache |
 | `npm run test:lakes` | Same audits on the combined cache and an isolated Mosvatnet WebGL render |
