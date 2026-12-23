@@ -34,6 +34,22 @@ export const towns = [
 ];
 export const sites = towns.flatMap(town => town.sites);
 
+// NVE Vindturbin 10179 and 10180, EPSG:25833 minus the viewer origin.
+// Ground heights are from the local terrain tiles. Phase is in radians.
+export const turbines = [
+  { x:-50096.20, y:-22123.68, z:305.51, phase:0.28 },
+  { x:-50017.87, y:-22517.10, z:265.59, phase:0.63 },
+  { x:-47972.07, y:-24595.80, z:351.52, phase:1.72 },
+  { x:-48585.24, y:-24412.78, z:317.68, phase:0.15 },
+  { x:-48855.84, y:-24850.55, z:292.30, phase:0.82 },
+];
+const windViews = [
+  { id:'skurvenuten', name:'Skurvenuten', x:-50057, y:-22320, z:285, viewAngle:-2.65, distance:445, targetHeight:76, elevation:0.33 },
+  { id:'tindafjellet', name:'Tindafjellet', x:-48414, y:-24630, z:322, viewAngle:-1.93, distance:850, targetHeight:70, elevation:0.32 },
+];
+export const landmarkGroups = [...towns, { name:'E39', sites:windViews }];
+const destinations = new Map([...sites,...windViews].map(site=>[site.id,site]));
+
 // Include the partially buried plinth, towers and projecting parts.
 for (const town of towns) {
   const xs = town.sites.map(s => s.x), ys = town.sites.map(s => s.y);
@@ -45,7 +61,8 @@ for (const town of towns) {
 
 export function nearLandmarks({camera,rangeMetres}) {
   const {x,y}=camera.position;
-  return towns.some(t=>Math.hypot(x-t.x,y-t.y)<rangeMetres+t.radius);
+  return towns.some(t=>Math.hypot(x-t.x,y-t.y)<rangeMetres+t.radius) ||
+    turbines.some(t=>Math.hypot(x-t.x,y-t.y)<rangeMetres+90);
 }
 
 // Additional BLD1 rectangles covered by a model, including earlier surveys.
@@ -95,11 +112,13 @@ export function timberPaint(x,y,length,width,height,hash) {
 }
 
 export function focusLandmark(id,camera,controls,exag) {
-  const site = sites.find(s => s.id===id);
+  const site = destinations.get(id);
   if (!site) return false;
-  const distance = Math.max(site.distance ?? 62,site.length*1.35);
+  // Fit the span of the whole wind farm on narrower screens.
+  const distance = site.length ? Math.max(site.distance ?? 62,site.length*1.35)
+    : site.distance*Math.max(1,1.55/camera.aspect);
   const elevation = site.elevation ?? 0.43;
-  const angle = site.angle + (site.bearing ?? 2.19);
+  const angle = site.viewAngle ?? site.angle + (site.bearing ?? 2.19);
   const z = site.z*exag+(site.targetHeight ?? 10);
   controls.target.set(site.x,site.y,z);
   camera.position.set(site.x+Math.cos(angle)*distance,site.y+Math.sin(angle)*distance,z+elevation*distance);

@@ -8,6 +8,10 @@ export function landmarkMaterial(THREE,uniforms) {
       #include <common>
       #include <logdepthbuf_pars_vertex>
       attribute vec4 paint;
+      #ifdef WIND
+        attribute vec4 turbine;
+        uniform float hubHeight;
+      #endif
       uniform vec3 uSun;
       varying vec4 vPaint;
       varying vec3 p, sun, view;
@@ -15,7 +19,16 @@ export function landmarkMaterial(THREE,uniforms) {
         p = position;
         vPaint = paint;
         sun = uSun * mat3(modelMatrix);
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        #ifdef WIND
+          if (paint.a > 0.5) {
+            float c=cos(turbine.w), s=sin(turbine.w);
+            vec2 hub=vec2(0.0,hubHeight);
+            p.xz=hub+mat2(c,-s,s,c)*(p.xz-hub);
+          }
+          vec4 mv = viewMatrix * vec4(turbine.xyz,1.0) + modelViewMatrix * vec4(p,0.0);
+        #else
+          vec4 mv = modelViewMatrix * vec4(p,1.0);
+        #endif
         view = mv.xyz;
         gl_Position = projectionMatrix * mv;
         #include <logdepthbuf_vertex>

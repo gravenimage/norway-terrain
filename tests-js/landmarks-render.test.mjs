@@ -70,25 +70,39 @@ test('landmarks share building controls, draw in one pass per site and release d
     }
     // Approach from far enough out that one town batch replaces its individual meshes.
     const algard=sites.find(s=>s.id==='algard-kirke');
-    camera.position.set(algard.x,algard.y-8600,2800);
+    camera.position.set(algard.x-8600,algard.y,2800);
     camera.lookAt(algard.x,algard.y,130);
-    cull(13000);
+    cull(10000);
     renderer.render(scene,camera);
     const distantCalls=renderer.info.render.calls;
     const town=group.getObjectByName('Ålgård');
     const vertices=town.geometry.getAttribute('position');
     const z=vertices.getZ(0);
     buildings.setExaggeration(2);
-    cull(13000);
+    cull(10000);
     const delta=vertices.getZ(0)-z;
     focusLandmark(algard.id,camera,controls,1.4);
     buildings.setExaggeration(1.4);
-    cull(13000);
+    cull(10000);
     const close=!town.visible && group.getObjectByName(algard.name)?.visible;
+    // Keep the ground fixture at 11m and aim across both ridges.
+    camera.position.set(-51300,-26200,1200);
+    camera.lookAt(-49000,-23500,100);
+    cull(5500);
+    const wind=group.getObjectByName('E39 wind turbines');
+    const instances=wind.geometry.getAttribute('turbine');
+    const base=instances.getZ(0), angle=instances.getW(0);
+    const count=wind.geometry.instanceCount;
+    renderer.render(scene,camera);
+    const windCalls=renderer.info.render.calls;
+    buildings.setExaggeration(2);
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+    cull(5500);
+    const windResult={base,count,windCalls,raised:instances.getZ(0),turned:instances.getW(0)!==angle};
     camera.position.set(0,0,100);
     cull(3500);
     renderer.dispose();
-    return {original,raised,hidden,distantCalls,delta,close,calls,triangles,pixel:[...pixel],images,remaining:group.children.length};
+    return {windResult,original,raised,hidden,distantCalls,delta,close,calls,triangles,pixel:[...pixel],images,remaining:group.children.length};
   },Boolean(process.env.STAVANGER_PREVIEW));
   assert.deepEqual(errors,[]);
   assert.ok(Math.abs(result.original-15.9)<1e-5);
@@ -101,6 +115,12 @@ test('landmarks share building controls, draw in one pass per site and release d
   assert.ok(Math.abs(result.delta-95.2*0.6)<0.001);
   assert.ok(result.close);
   assert.equal(result.remaining,0);
+  const {base,count,windCalls,raised,turned}=result.windResult;
+  assert.ok(Math.abs(base-15.9)<1e-5);
+  assert.equal(raised,22.5);
+  assert.equal(count,5);
+  assert.equal(windCalls,1);
+  assert.ok(turned);
   if (process.env.STAVANGER_PREVIEW) {
     await mkdir('.smoke',{recursive:true});
     for (const [name,image] of Object.entries(result.images)) {

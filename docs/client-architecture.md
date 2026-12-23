@@ -14,6 +14,7 @@
 - `features/forest.js` streams canopy and tree cells from packs built by `viewer_packs.py`, falling back to regional binaries. The worker receives a local window of the regional road and building indexes via `services/placement-obstacles.js`.
 - The main and TIN viewers share `features/forest-generate.js` and `features/buildings.js`. Keep appearance stable by original record ID and batch variations in the same mesh. The main viewer generates 1 km tree cells (up to 20 trees per seed) and builds visible 2 km house cells on demand. TIN controls its own density.
 - The main viewer batches distant landmarks by town and drapes individual sites nearby. `features/landmarks/sites.js` matches BLD1 centres and sizes while retaining tree obstacles. After refreshing BLD1 check [Stavanger](stavanger.md) and [Ålgård](algard.md) for duplicates.
+- The five E39 turbines share one draw call and turn only on active frames. [NVE](https://kart.nve.no/enterprise/rest/services/Vindkraft2/MapServer/4) supplies the positions. [Ecofact, pp. 8–9](https://www.ecofact.no/rapporter/1156-Tindafjell_Skurvenuten_2024.pdf#page=8) gives the V117 dimensions. Terrain exaggeration lifts the bases without stretching the towers.
 
 ## Coordinates and caches
 
@@ -58,7 +59,7 @@ Run `npm ci` before the JS suites. Browser tests need Playwright Chromium. Run t
 | `npm run test:python` | Python pipeline tests via uv, including integration probes with local data |
 | `node --test tests-js/viewer-budget.test.mjs` | Single-tile viewer, workers and repeatable drive with synthetic scenery |
 | `node --test tests-js/scenery-render.test.mjs` | Small WebGL village, road masking, draw calls, triangles and instance bytes |
-| `node --test tests-js/landmarks-render.test.mjs` | Camera, draping, distant batches and eviction. Set `STAVANGER_PREVIEW=1` for local images |
+| `node --test tests-js/landmarks-render.test.mjs` | Camera, draping, batching, turbines and eviction. Set `STAVANGER_PREVIEW=1` for local images |
 | `node --test tests-js/road-render.test.mjs` | Isolated WebGL road render |
 | `node --test tests-js/ground-render.test.mjs` | Ground painting, camera movement and protected surfaces. Requires the combined cache |
 | `node --test tests-js/ink-render.test.mjs` | Hatching, skyline, water and flicker when tiles change order. Requires the combined cache |

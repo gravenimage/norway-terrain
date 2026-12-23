@@ -114,8 +114,7 @@ export class Masonry {
     return { panel, arch, disk, clock, lancet };
   }
 
-  geometry(THREE) {
-    const g = new THREE.BufferGeometry();
+  geometry(THREE, g = new THREE.BufferGeometry()) {
     g.setAttribute('position',new THREE.Float32BufferAttribute(this.positions,3));
     g.setAttribute('paint',new THREE.Uint8BufferAttribute(this.paint,4,true));
     return g;

@@ -1,3 +1,4 @@
+import { createWindLayer } from './wind.js';
 import { towns } from './sites.js';
 import { Masonry } from './geometry.js';
 import { stadium } from './stadium.js';
@@ -59,6 +60,7 @@ function distantTown(THREE,town,material) {
 }
 
 export function createLandmarkLayer(THREE,group,uniforms,terrain,invalidate) {
+  const wind = createWindLayer(THREE,group,uniforms,terrain);
   const material = landmarkMaterial(THREE,uniforms);
   const sphere = new THREE.Sphere();
   const regions=towns.map(town=>({
@@ -116,6 +118,7 @@ export function createLandmarkLayer(THREE,group,uniforms,terrain,invalidate) {
   }
 
   return function cull(view) {
+    wind(view);
     const {camera,frustum,rangeMetres}=view;
     const exag=uniforms.uExag.value;
     for (const region of regions) {

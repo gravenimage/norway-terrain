@@ -1,13 +1,13 @@
-import { towns, sites, focusLandmark } from '../features/landmarks/sites.js';
+import { landmarkGroups, focusLandmark } from '../features/landmarks/sites.js';
 
 // Keep one return point across jumps. A tour never replaces the saved map view.
 export function attachLandmarkPicker({ camera, controls, appState, roadTripSystem, invalidate }) {
   const select=document.getElementById('landmark');
   if (!select) return () => false;
-  for (const town of towns) {
+  for (const {name:label,sites} of landmarkGroups) {
     const group=document.createElement('optgroup');
-    group.label=town.name;
-    for (const {name,id} of town.sites) group.append(new Option(name,id));
+    group.label=label;
+    for (const {name,id} of sites) group.append(new Option(name,id));
     select.append(group);
   }
   let previous;
@@ -34,9 +34,10 @@ export function attachLandmarkPicker({ camera, controls, appState, roadTripSyste
   select.onchange=()=>jump(select.value);
   roadTripSystem.onChange(({mode})=>{ select.disabled=mode==='driving'; });
   const id=new URLSearchParams(window.location.search).get('landmark');
-  if (sites.some(site=>site.id===id)) {
+  if (id) {
     select.value=id;
-    jump(id);
+    if (select.value) jump(id);
+    else select.selectedIndex=0;
   }
   return () => Boolean(previous);
 }

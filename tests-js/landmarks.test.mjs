@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sites, timberPaint, towns } from '../src/client/features/landmarks/sites.js';
+import { sites, timberPaint, towns, turbines, nearLandmarks } from '../src/client/features/landmarks/sites.js';
 import { algardTimber, algardSites } from '../src/client/features/landmarks/algard-sites.js';
+import { buildTurbine } from '../src/client/features/landmarks/wind.js';
 import { buildLandmark } from '../src/client/features/landmarks/layer.js';
 import { parseBuildingsBuffer,prepareBuildings } from '../src/client/features/buildings.js';
 
@@ -68,3 +69,23 @@ function checkGeometry({name,sites}) {
   }
   assert.ok(near<30000 && far<6500,JSON.stringify({name,near,far}));
 }
+
+test('E39 turbines have three full V117 blades and load independently of the towns',()=>{
+  assert.equal(turbines.length,5);
+  assert.equal(new Set(turbines.map(t=>t.x+','+t.y)).size,5);
+  for (const position of turbines) {
+    assert.ok(nearLandmarks({camera:{position},rangeMetres:200}));
+  }
+  const {positions,paint}=buildTurbine();
+  assert.ok(positions.length/9<1200 && positions.every(Number.isFinite));
+  assert.equal(paint.length,positions.length/3*4);
+  const tips=new Set();
+  for (let i=0;i<positions.length;i+=3) {
+    if (paint[i/3*4+3]!==255) continue;
+    const x=positions[i], z=positions[i+2]-92;
+    const radius=Math.hypot(x,z);
+    assert.ok(radius<58.53);
+    if (radius>=58.5) tips.add(Math.round(Math.atan2(x,z)*3/(2*Math.PI)));
+  }
+  assert.deepEqual([...tips].sort(),[-1,0,1]);
+});

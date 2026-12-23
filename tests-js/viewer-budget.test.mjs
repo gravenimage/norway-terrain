@@ -70,7 +70,12 @@ test('debug drive streams nearby scenery and reports all rendering passes', asyn
     await page.waitForFunction(() => __viewer.groups.buildingsGroup.getObjectByName('Ålgård kirke')?.visible,
       null,{timeout:5000});
     assert.deepEqual(await page.locator('#landmark optgroup').evaluateAll(groups=>groups.map(g=>g.label)),
-      ['Stavanger','Ålgård']);
+      ['Stavanger','Ålgård','E39']);
+    for (const [id,count] of [['skurvenuten',2],['tindafjellet',3]]) {
+      await page.selectOption('#landmark',id);
+      await page.waitForFunction(expected => __viewer.groups.buildingsGroup.getObjectByName('E39 wind turbines')
+        ?.geometry.instanceCount===expected, count,{timeout:5000});
+    }
     await page.selectOption('#landmark','');
     const end = await page.evaluate(() => __viewer.camera.position.toArray());
     assert.ok(end.every((v,i)=>Math.abs(v-start[i])<0.01));
