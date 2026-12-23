@@ -3,9 +3,7 @@
  * with an LRU policy. The cache is bounded by both entry count and a soft attribute-buffer
  * byte budget: TIN tiles vary greatly in size, so an entry-only limit can retain well over a
  * gigabyte. Availability gating and initial LRU eviction ordering are delegated to the
- * pure helpers in tin-lod.js. Imports THREE via the bare 'three' specifier, resolved by
- * tin.html's import map at runtime (same CDN importmap as viewer.html). See
- * docs/plans/2026-07-04-tin-wireframe/04-client-viewer.md (D4).
+ * pure helpers in tin-lod.js.
  */
 
 import * as THREE from 'three';
@@ -51,6 +49,7 @@ function buildGeometry(THREE, expanded, smoothSurfaceNormals = false) {
 export function createTinSource({
   metaUrl = 'tin/meta.json',
   metaData = null,
+  group = null,
   tileUrl = (z, x, y) => `tin/${z}/${x}/${y}.bin`,
   material,
   cacheCapacity = 300,
@@ -177,6 +176,7 @@ export function createTinSource({
 
       const mesh = new THREE.Mesh(geometry, activeMaterial);
       mesh.visible = false;
+      group?.add(mesh);
       const byteLength = expandedByteLength(expanded);
       cache.set(k, {
         mesh, geometry, lastUsed: performance.now(), z, x, y,

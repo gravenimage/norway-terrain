@@ -34,9 +34,7 @@ def test_smooth_elevations_grade_and_deviation_limits():
     # the deviation clamp on its neighbours forces out[1] <= 104.5 and
     # out[3] <= 105 - so |out[2]-out[1]| and |out[2]-out[3]| must be >= ~9.5,
     # far above the 0.08*25=2.0 m grade budget, for *any* algorithm honouring
-    # both hard bounds. The algorithm here (lifted verbatim from
-    # docs/superpowers/plans/2026-05-13-road-cuts-implementation.md:219-249)
-    # resolves the conflict by treating max_deviation as the harder bound:
+    # both hard bounds. The solver treats max_deviation as the harder bound.
     # the two steps touching the spike (index 1->2, 2->3) legitimately
     # violate max_grade, while the two steps away from the spike stay within
     # it. We check those explicitly instead of the doc's blanket max().

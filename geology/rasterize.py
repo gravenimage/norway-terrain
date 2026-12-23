@@ -24,7 +24,6 @@ import numpy as np
 from rasterio.features import rasterize as rio_rasterize
 from rasterio.transform import from_bounds
 from shapely.geometry import Polygon, mapping
-from shapely.ops import transform as shp_transform
 
 from . import lookup, polygons
 
@@ -120,5 +119,5 @@ def write_palette(path: Path, lk: lookup.Lookup) -> None:
     """Write palette JSON for raster output. Keys are 1-based to match the
     +1 offset applied during rasterization (raster 0 = nodata)."""
     import json
-    out = {str(i + 1): e for i, e in enumerate(lk._entries)}
+    out = {str(i + 1): e for i, e in enumerate(lk.entries)}
     path.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")

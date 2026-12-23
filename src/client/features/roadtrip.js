@@ -1,3 +1,4 @@
+import { readMagic } from '../core/binary.js';
 import { readAsset } from '../core/load.js';
 /**
  * @file Road-trip mode: rail-guided camera that drives along a pre-extracted polyline at
@@ -24,14 +25,10 @@ const MAGIC = 'E391';
 const TRIPS_MANIFEST_URL = 'trips.json';
 const TRIP_STORAGE_KEY = 'roadtrip-trip';
 
-/**
- * Decode a route binary produced by `extract_route.py`. Same layout as the historical
- * `e39.bin`; the two endpoint indices are exposed as `idxFrom` / `idxTo`. Kept exported
- * (and pure) so it can be unit-tested without spinning up the whole system.
- */
+/** Read E391 endpoints and route vertices written by extract_route.py. */
 export function parseRouteBuffer(ab) {
   const view = new DataView(ab);
-  const magic = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
+  const magic = readMagic(view, 0, 4);
   if (magic !== MAGIC) throw new Error(`route bin: bad magic ${JSON.stringify(magic)}`);
   let off = 4;
   const nPts = view.getUint32(off, true); off += 4;
@@ -42,10 +39,6 @@ export function parseRouteBuffer(ab) {
   const floats = new Float32Array(ab, off, nPts * 4);
   return { nPts, idxFrom, idxTo, centerX, centerY, floats };
 }
-
-// Back-compat re-export so callers that imported the old name keep working. Both names
-// point at the exact same parser; the binary format is unchanged.
-export const parseE39Buffer = parseRouteBuffer;
 
 /**
  * Locate the route vertex index whose cumulative distance is just below `s` (metres). The

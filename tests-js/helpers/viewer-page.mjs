@@ -1,4 +1,5 @@
 import { chromium } from 'playwright';
+import { startViewerServer } from './viewer-server.mjs';
 
 export const VIEWER_PRESETS = {
   overview: {
@@ -19,49 +20,45 @@ export const VIEWER_PRESETS = {
   },
 };
 
-export async function openViewer(viewerUrl) {
-  const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
-  const consoleMessages = [];
-
-  page.on('console', (message) => {
-    consoleMessages.push({ type: message.type(), text: message.text() });
+/** Register teardown before launching Chromium or navigating, including failed boots. */
+export async function openTestPage(t, { port, args, viewport = { width: 1280, height: 800 } } = {}) {
+  const server = await startViewerServer({ port });
+  let browser;
+  t.after(async () => {
+    try {
+      await browser?.close();
+    } finally {
+      await server.stop();
+    }
   });
+  browser = await chromium.launch({ args });
+  // Keep the layout viewport while limiting software WebGL work in functional tests.
+  const page = await browser.newPage({ viewport, deviceScaleFactor: 0.5 });
+  return { page, viewerUrl: server.viewerUrl, errors: collectErrors(page) };
+}
 
-  page.on('pageerror', (error) => {
-    consoleMessages.push({ type: 'pageerror', text: error.message });
-  });
+export function collectErrors(page) {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  return errors;
+}
 
+export async function loadViewer(page, viewerUrl) {
   await page.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
-  await waitForViewerReady(page);
+  // On-demand rendering can go idle before the first FPS sampling window.
+  await page.waitForFunction(() => {
+    const viewer = window.__viewer;
+    return viewer?.camera && viewer.scene && viewer.renderer &&
+      Number(document.getElementById('ccount')?.textContent) > 0 &&
+      Number(document.getElementById('tcount')?.textContent) > 0;
+  }, undefined, { timeout: 60000 });
   await page.evaluate(() => {
     const contourPanel = document.getElementById('contour-panel');
     if (contourPanel instanceof HTMLDetailsElement) {
       contourPanel.open = true;
     }
   });
-
-  return { browser, page, consoleMessages };
-}
-
-export async function waitForViewerReady(page) {
-  // Stage 1: viewer scaffolding is wired up (THREE renderer, scene, camera, HUD root).
-  await page.waitForFunction(() => {
-    const viewer = window.__viewer;
-    const hud = document.getElementById('hud');
-    return Boolean(viewer?.camera && viewer?.scene && viewer?.renderer && hud);
-  }, undefined, { timeout: 30000 });
-
-  // Stage 2: terrain data fetch + render loop have produced both a populated tile
-  // cache and at least one HUD update (fps > 0). We deliberately do NOT require
-  // tcount > 0 here because the monolith's default camera is far enough out that
-  // no tiles are selected for drawing until a preset positions the camera over
-  // the terrain.
-  await page.waitForFunction(() => {
-    const ccount = Number(document.getElementById('ccount')?.textContent || '0');
-    const fps = Number(document.getElementById('fps')?.textContent || '0');
-    return ccount > 0 && fps > 0;
-  }, undefined, { timeout: 60000 });
 }
 
 export async function applyPreset(page, preset) {
@@ -70,6 +67,8 @@ export async function applyPreset(page, preset) {
     camera.position.set(position[0], position[1], position[2]);
     controls.target.set(target[0], target[1], target[2]);
     controls.update();
+    // Wait for the scheduled render so the next check cannot read the old HUD.
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   }, preset);
 
   // After moving the camera over the terrain, wait for the LOD traversal to
@@ -79,8 +78,4 @@ export async function applyPreset(page, preset) {
     undefined,
     { timeout: 30000 },
   );
-}
-
-export function unexpectedConsoleMessages(consoleMessages) {
-  return consoleMessages.filter((message) => message.type === 'error' || message.type === 'pageerror');
 }

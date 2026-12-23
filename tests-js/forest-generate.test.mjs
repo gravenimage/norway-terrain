@@ -1,15 +1,7 @@
-/**
- * @file Test for features/forest-generate.js. Builds a tiny synthetic forest
- * buffer with 2 seeds in distinct 4000m cells, exercises generateForestBins
- * with empty obstacle state, and verifies bin/instance counts plus that the
- * attribute Float32Arrays carry plausible per-instance values (positions
- * inside the QUAD_M envelope, sizes > 0, canopy colour channels in palette
- * range). Locks the K_TREES math against unintended drift.
- */
-
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { generateForestBins } from '../src/client/features/forest-generate.js';
+import { generateForestBins, generateForestCell } from '../src/client/features/forest-generate.js';
+import { parseForestBuffer } from '../src/client/features/forest-parse.js';
 
 function makeSyntheticTRE2({ seeds }) {
   const recordBytes = 24;
@@ -28,10 +20,7 @@ function makeSyntheticTRE2({ seeds }) {
     view.setUint8(o + 16, s.species);
     view.setUint8(o + 17, s.sizeJitter);
     view.setUint8(o + 18, s.colorJitter);
-    view.setInt8(o + 20, 0);
-    view.setInt8(o + 21, 0);
-    view.setInt8(o + 22, 0);
-    view.setInt8(o + 23, 0);
+    if (s.corners) new Int8Array(buf, o + 20, 4).set(s.corners);
   }
   return buf;
 }
@@ -85,8 +74,7 @@ test('generateForestBins yields 0 instances and 0 bins for an empty TRE2 buffer'
   assert.equal(summary.culled, 0);
 });
 
-test('only selected cells are generated and their trees keep original jitter', async () => {
-  const { parseForestBuffer } = await import('../src/client/features/forest-parse.js');
+test('only selected cells are generated and their trees keep original jitter', () => {
   const item = { cx: -100, cy: 100, bz: 200, height: 10, species: 1, sizeJitter: 90, colorJitter: 42 };
   const original = makeSyntheticTRE2({ seeds: [{ ...item, cx: 8000 }, item] });
   const part = parseForestBuffer(makeSyntheticTRE2({ seeds: [item] }));
@@ -98,4 +86,37 @@ test('only selected cells are generated and their trees keep original jitter', a
   generateForestBins({ ...options, parsed: part, cellKey: 123 });
   assert.equal(bins.length, 2);
   assert.deepEqual(bins[0], bins[1]);
+});
+
+test('TIN footprints exclude whole seeds without shifting the next seed’s jitter', () => {
+  const item = { cx: 50, cy: 75, bz: 100, height: 8, species: 2, sizeJitter: 31, colorJitter: 17, corners: [-4, 1, 3, 2] };
+  const parsed = parseForestBuffer(makeSyntheticTRE2({ seeds: [item, { ...item, cx: 80 }] }));
+  const options = { parsed, indices: [0, 1], density: 6, sink: 0.5 };
+  const all = generateForestCell(options).bin;
+  const { bin, excludedSeeds } = generateForestCell({ ...options, excludeSeed: x => x < 70 });
+  assert.equal(excludedSeeds, 1);
+  assert.equal(bin.instanceCount, 6);
+  for (const attr of ['iPos', 'iSize', 'iRot', 'iCanopyA', 'iCanopyB']) {
+    const half = all[attr].length / 2;
+    assert.deepEqual(bin[attr].subarray(0, half), all[attr].subarray(half));
+  }
+  const blocked = generateForestCell({ ...options, excludeSeed: () => true });
+  assert.equal(blocked.bin, null);
+  assert.equal(blocked.excludedSeeds, 2);
+});
+
+test('the worker excludes individual trees near roads and keeps the rest of the seed', () => {
+  const forestBuffer = makeSyntheticTRE2({ seeds: [
+    { cx: 50, cy: 50, bz: 100, height: 8, species: 2, sizeJitter: 31, colorJitter: 17 },
+  ] });
+  const roads = {
+    cellStarts: [0, 1], cellSegIdx: [0], segAx: [0], segAy: [50], segBx: [100], segBy: [50],
+    segCls: [0], gridW: 1, gridH: 1, cellSize: 100, xMinC: 0, yMinC: 0,
+  };
+  const bins = [];
+  const summary = generateForestBins({ forestBuffer, obstacleState: { roads }, onBin: bin => bins.push(bin) });
+  assert.ok(summary.culled > 0 && summary.culled < summary.K_TREES);
+  const [bin] = bins;
+  assert.equal(bin.instanceCount + summary.culled, summary.K_TREES);
+  for (let i = 0; i < bin.instanceCount; i++) assert.ok(Math.abs(bin.iPos[3*i+1] - 50) > 8);
 });

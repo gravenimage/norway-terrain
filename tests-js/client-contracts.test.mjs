@@ -46,7 +46,6 @@ test('geometry builder module exports expected factories', async () => {
 
   assert.match(source, /export function makeHouseGeometry\s*\(/);
   assert.match(source, /export function makeTreeGeometry\s*\(/);
-  assert.match(source, /export function makeTreeBillboardGeometry\s*\(/);
   assert.match(source, /export const amenityGeometryBuilders\s*=\s*Object\.freeze\s*\(/);
 });
 
@@ -61,17 +60,77 @@ test('shader modules expose non-empty GLSL source', async () => {
   assert.ok(terrain.fragmentShader.includes('uExag'));
 });
 
+test('water and canopy keep cells aligned after odd triangle counts', async () => {
+  const { parseCanopyBuffer } = await import('../src/client/features/canopy.js');
+  const { parseWaterBuffer } = await import('../src/client/features/water.js');
+  const buffer = new ArrayBuffer(12 + 2 * 80);
+  const view = new DataView(buffer);
+  view.setUint32(4, 1, true);
+  view.setUint32(8, 2, true);
+  for (const [i, offset] of [12, 92].entries()) {
+    view.setInt32(offset, i - 1, true);
+    view.setUint32(offset + 28, 3, true);
+    view.setUint32(offset + 32, 1, true);
+    new Float32Array(buffer, offset + 36, 9).set([i, 0, 0, i, 1, 0, i + 1, 0, 0]);
+    new Uint16Array(buffer, offset + 72, 3).set([0, 1, 2]);
+  }
+  for (const [magic, parse, other] of [
+    ['CANO', parseCanopyBuffer, parseWaterBuffer],
+    ['WATR', parseWaterBuffer, parseCanopyBuffer],
+  ]) {
+    new Uint8Array(buffer).set(new TextEncoder().encode(magic));
+    const { cells, totalTris } = parse(buffer);
+    assert.equal(totalTris, 2);
+    assert.deepEqual(cells.map(cell => cell.kx), [-1, 0]);
+    assert.equal(cells[1].verts[0], 1);
+    assert.deepEqual([...cells[1].indices], [0, 1, 2]);
+    assert.throws(() => other(buffer), /magic/);
+  }
+});
+
+test('building cells compact footprint exclusions and drape only visible instances', async () => {
+  const THREE = await import('../vendor/three-0.160.0/build/three.module.min.js');
+  const { createBuildingLayer } = await import('../src/client/features/buildings.js');
+  const group = new THREE.Group();
+  const draped = [];
+  const layer = createBuildingLayer({
+    THREE, group, uniforms: { uExag: { value: 1 } }, elevationMax: 100,
+    material: new THREE.MeshBasicMaterial(), roadTerrain: { drape: cell => draped.push(cell.mesh) },
+  });
+  const records = {
+    cx: [0, 20], cy: [0, 10], bz: [1, 50], length: [6, 12], width: [6, 8],
+    height: [4, 9], angle: [0, 1], type: [0, 1], roof: [0, 1], color: [0, 1],
+  };
+  const house = new THREE.BufferGeometry();
+  const options = { footprints: { blockedAt: x => x === 0 }, sink: 1 };
+  assert.equal(layer.addCell(house, records, [0], options), 0);
+  assert.equal(layer.addCell(house, records, [0, 1], options), 1);
+  assert.equal(group.children.length, 1);
+  const [mesh] = group.children;
+  assert.equal(mesh.geometry.instanceCount, 1);
+  assert.deepEqual([...mesh.geometry.attributes.iPos.array], [20, 10, 49]);
+  assert.deepEqual([...mesh.geometry.attributes.iSize.array], [12, 8, 9]);
+  const camera = new THREE.PerspectiveCamera();
+  const frustum = { intersectsSphere: () => true };
+  camera.position.set(20, 10, 1000);
+  layer.cull({ camera, frustum, rangeMetres: 100 });
+  assert.equal(mesh.visible, false);
+  camera.position.z = 50;
+  layer.cull({ camera, frustum, rangeMetres: 100 });
+  assert.equal(mesh.visible, true);
+  assert.deepEqual(draped, [mesh]);
+});
+
 test('binary parser modules expose explicit contracts', async () => {
   const buildings = await import('../src/client/features/buildings.js');
   const forest = await import('../src/client/features/forest.js');
   const canopy = await import('../src/client/features/canopy.js');
   const water = await import('../src/client/features/water.js');
   const amenities = await import('../src/client/features/amenities.js');
-  const roads = await import('../src/client/overlays/roads.js');
+  const roads = await import('../src/client/core/road-grid.js');
   const geology = await import('../src/client/overlays/geology.js');
   const faults = await import('../src/client/overlays/faults.js');
 
-  // Magic strings mirror the binary headers checked inline by viewer.html before parser extraction.
   assert.equal(buildings.BUILDING_CONTRACT.magic, 'BLD1');
   assert.equal(forest.FOREST_CONTRACT.magic[0], 'TRE1');
   assert.equal(forest.FOREST_CONTRACT.magic[1], 'TRE2');
@@ -94,7 +153,6 @@ test('binary parser modules expose explicit contracts', async () => {
   assert.equal(typeof amenities.parseAmenitiesBuffer, 'function');
   assert.equal(typeof amenities.createAmenitiesSystem, 'function');
   assert.equal(typeof roads.parseRoadsBuffer, 'function');
-  assert.equal(typeof roads.createRoadSystem, 'function');
   assert.equal(typeof geology.parseGeologyRasterBuffer, 'function');
   assert.equal(typeof geology.createGeologySystem, 'function');
   assert.equal(typeof faults.parseFaultsBuffer, 'function');
@@ -123,7 +181,6 @@ test('road system exposes stateful overlay API and mutates shared uniforms and g
     'setExaggeration',
     'setRoadsVisible',
     'setTownsVisible',
-    'setVisible',
   ]);
   system.setRoadsVisible(false);
   system.setTownsVisible(false);

@@ -6,8 +6,7 @@ takes arrays/callables and returns arrays/shapely geometries so it is fully
 unit-testable with synthetic data (see `tests/test_tin_geom.py`).
 
 Units: all lengths/coordinates are metres in the centred, local EPSG:25833
-frame used by the rest of the pipeline (see docs/plans/2026-07-04-tin-wireframe
-/00-overview.md). `dem_sampler` is always
+frame used by the rest of the pipeline. `dem_sampler` is always
 `Callable[[np.ndarray, np.ndarray], np.ndarray]` — vectorized bilinear DEM
 sampling of centred x, y arrays, returning metres.
 """
@@ -73,9 +72,7 @@ def smooth_elevations(
     iteration: 0.25/0.5/0.25 binomial smooth of interior samples, clip to
     `src +/- max_deviation`, forward + backward grade-limiting passes, clip
     again, then reset any `pinned` sample index to its fixed z (used to force
-    junction consistency across ways). Lifted from
-    docs/superpowers/plans/2026-05-13-road-cuts-implementation.md:219-249,
-    with the `pinned` parameter added.
+    junction consistency across ways).
 
     Returns (N,) float32 smoothed elevations.
     """
@@ -227,9 +224,7 @@ def offset_polyline(
     """Offset a polyline to both sides by a per-point variable distance.
 
     `pts` is (N,2) metres; `off_left`/`off_right` are (N,) metres. Normals
-    come from central differences (one-sided at endpoints), same tangent
-    scheme as `_side_samples` in
-    docs/superpowers/plans/2026-05-13-road-cuts-implementation.md:484-507.
+    come from central differences (one-sided at endpoints).
     Left side = `(-ty, tx)` direction. Each offset point is clamped so its
     distance to its source point is <= 2.5x its offset value (cheap mitre
     limit on tight bends). Self-intersection cleanup happens at the polygon
@@ -619,7 +614,7 @@ def prepare_constraints(
     `tile_bbox` = (xmin, ymin, xmax, ymax) centred metres. `feature_sets` is
     an ordered list of (source_tag, list[shapely lines/rings]) - corridor
     edges, bank toes, shorelines, water edges, bank tops - ordered by
-    descending material priority (00-overview.md).
+    descending material priority.
 
     Steps: clip every line/ring to the tile box, drop pieces < 0.05 m;
     `shapely.union_all` everything so mutual intersections become shared

@@ -1,17 +1,30 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chromium } from 'playwright';
-import { startViewerServer } from './helpers/viewer-server.mjs';
+import { open, readFile } from 'node:fs/promises';
+import { openTestPage } from './helpers/viewer-page.mjs';
+
+// Compare the rendered instance count with the source, independent of how
+// many spatial cells the builder partitions this particular dataset into.
+async function buildingCount() {
+  const file = await open('buildings.bin', 'r');
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(8));
+    assert.equal(bytesRead, 8);
+    assert.equal(buffer.toString('ascii', 0, 4), 'BLD1');
+    return buffer.readUInt32LE(4);
+  } finally {
+    await file.close();
+  }
+}
 
 test('stream scenery across route changes, recover failures and defer geology', async t => {
-  const server = await startViewerServer({ port: 8793 });
-  t.after(() => server.stop());
-  const browser = await chromium.launch({ args: ['--enable-gpu'] });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 960, height: 720 } });
-  const errors = [], requests = [];
-  page.on('pageerror', e => errors.push(e.message));
-  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  const tripIds = JSON.parse(await readFile('trips.json', 'utf8')).map(trip => trip.id);
+  const buildings = await buildingCount();
+  assert.ok(buildings > 0);
+  const { page, viewerUrl, errors } = await openTestPage(t, {
+    port: 8793, args: ['--enable-gpu'], viewport: { width: 960, height: 720 },
+  });
+  const requests = [];
   page.on('request', r => requests.push(new URL(r.url()).pathname));
   await page.addInitScript(() => {
     localStorage.setItem('norwayterrain.cam.v1', JSON.stringify({
@@ -39,7 +52,7 @@ test('stream scenery across route changes, recover failures and defer geology', 
       }
     };
   });
-  await page.goto(server.viewerUrl, { waitUntil: 'domcontentloaded' });
+  await page.goto(viewerUrl, { waitUntil: 'domcontentloaded' });
   const status = page.locator('[data-rt=status]');
   await status.getByRole('button', { name: 'Retry' }).click();
   const retry = label => page.locator('#viewer-progress > div').filter({ hasText: label }).locator('button').click();
@@ -52,17 +65,15 @@ test('stream scenery across route changes, recover failures and defer geology', 
     return stats.requested > 0 && stats.ready === stats.requested && treesGroup.children.some(c => c.visible);
   });
   await waitForTrees();
-  assert.equal(await page.locator('[data-rt=trip] option').count(), 2);
+  const options = page.locator('[data-rt=trip] option');
+  await options.first().waitFor({ state: 'attached' });
+  assert.deepEqual(await options.evaluateAll(rows => rows.map(row => row.value)), tripIds);
   assert.ok(!requests.some(path => /_raster\.bin|faults\.bin|\/(forest|canopy)\.bin/.test(path)));
   assert.ok(requests.some(path => path.includes('/canopy_')));
-  await page.waitForFunction(() => __viewer.groups.buildingsGroup.children.length === 447);
-  const check = async () => page.evaluate(() => {
-    const { treesGroup } = __viewer.groups;
-    return { ...treesGroup.userData, instances: treesGroup.children.reduce((n, m) =>
-      n + (m.visible ? m.geometry.instanceCount : 0), 0) };
-  });
-  const initial = await check();
-  assert.ok(initial.bytes < 20 * 1024 ** 2);
+  await page.waitForFunction(expected => __viewer.groups.buildingsGroup.children
+    .reduce((total, mesh) => total + mesh.geometry.instanceCount, 0) === expected, buildings);
+  const treeBytes = () => page.evaluate(() => __viewer.groups.treesGroup.userData.bytes);
+  assert.ok(await treeBytes() < 20 * 1024 ** 2);
   await page.locator('[data-rt=trip]').selectOption('byrkjedal');
   await page.locator('[data-rt=tp-to]:enabled').click();
   await page.waitForFunction(() => __viewer.camera.position.x > -40000);
@@ -73,7 +84,7 @@ test('stream scenery across route changes, recover failures and defer geology', 
   await page.locator('[data-rt=tp-from]').click();
   await page.waitForFunction(() => __viewer.camera.position.x < -50000);
   await waitForTrees();
-  assert.ok((await check()).bytes < 96 * 1024 ** 2);
+  assert.ok(await treeBytes() < 96 * 1024 ** 2);
   await page.locator('#geo-panel').evaluate(el => { el.open = true; });
   await page.locator('#cb-bedrock').check();
   await page.waitForFunction(() => !__viewer.groups.treesGroup.visible);

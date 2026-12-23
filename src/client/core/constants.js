@@ -3,6 +3,8 @@
  */
 
 export const ELEV_MAX = 1800;
+// Motorway through tertiary, in metres. Match tin_geom.ROAD_HALF_W.
+export const ROAD_HALF_W = Object.freeze([6.5, 5.0, 4.0, 3.25, 2.75]);
 export const CAMERA_STORAGE_KEY = 'norwayterrain.cam.v1';
 export const DEFAULT_EXAGGERATION = 1.4;
 export const DEFAULT_SSE_PX = 3;

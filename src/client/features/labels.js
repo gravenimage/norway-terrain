@@ -114,6 +114,7 @@ export function createLabelSystem({
   scene.add(group);
 
   let features = [];
+  let visibleIndices = [];
   let sprites = [];       // sprite[i] or null until materialised
   let visible = true;
   let lastCamX = NaN;
@@ -155,6 +156,7 @@ export function createLabelSystem({
   async function load() {
     const json = await readAsset(src, 'json');
     features = parseFeaturesJson(json);
+    visibleIndices = [];
     sprites = new Array(features.length).fill(null);
     // Force a cull pass on next update.
     lastCamX = NaN;
@@ -186,17 +188,11 @@ export function createLabelSystem({
     if (!moved) return;
     lastCamX = camX;
     lastCamY = camY;
-    for (let i = 0; i < features.length; i++) {
-      const f = features[i];
-      const ddx = camX - f.x;
-      const ddy = camY - f.y;
-      const inRange = ddx * ddx + ddy * ddy <= CULL_RADIUS_SQ;
-      if (inRange) {
-        const sprite = sprites[i] || materialiseSprite(i);
-        sprite.visible = true;
-      } else if (sprites[i]) {
-        sprites[i].visible = false;
-      }
+    for (const i of visibleIndices) sprites[i].visible = false;
+    visibleIndices = pickVisibleIndices(features, camX, camY, CULL_RADIUS_SQ);
+    for (const i of visibleIndices) {
+      const sprite = sprites[i] || materialiseSprite(i);
+      sprite.visible = true;
     }
   }
 
@@ -209,23 +205,15 @@ export function createLabelSystem({
    * Notify the system that exaggeration changed (mirrors the road-trip system's contract). The
    * actual Z update happens lazily inside update(), so this just nudges the system to re-eval.
    */
-  function setExag(_value) {
+  function setExaggeration() {
     lastCamX = NaN; // force the next update() to also re-cull
   }
 
   return {
     load,
     update,
-    /**
-     * FeatureSystem.cull(ctx) alias for update(ctx.camera). Standardised method
-     * so the render loop can iterate systems generically without per-system
-     * branches.
-     */
-    cull(ctx) { update(ctx && ctx.camera); },
     setVisible,
-    setExag,
-    /** FeatureSystem alias for setExag (standardised method name). */
-    setExaggeration: setExag,
+    setExaggeration,
     _internal: { group, getFeatures: () => features, getSprites: () => sprites },
   };
 }

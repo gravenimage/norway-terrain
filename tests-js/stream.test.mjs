@@ -86,7 +86,7 @@ test('a failed layer exposes retry and a successful layer stays loaded', async t
 });
 
 test('shader limit keeps all road references available to placement queries', async () => {
-  const { prepareRoads } = await import('../src/client/overlays/roads.js');
+  const { prepareRoads } = await import('../src/client/core/road-grid.js');
   const count = 130;
   const bytes = new ArrayBuffer(32 + count * 24);
   const view = new DataView(bytes);

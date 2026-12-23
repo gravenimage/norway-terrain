@@ -1,20 +1,9 @@
-/**
- * @file One ShaderMaterial for the whole TIN mesh: barycentric wireframe, flat
- * per-triangle material colors, and fill/wire/fill+wire modes. Imports THREE via the
- * bare 'three' specifier, resolved by tin.html's import map at runtime (same CDN
- * importmap as viewer.html) — not node-tested, matching tin-source.js. See
- * docs/plans/2026-07-04-tin-wireframe/00-overview.md (material table) and
- * 04-client-viewer.md (D3) for the authoritative palette and uniform contract.
- */
+/** @file Wire, fill, shaded and realistic materials for TIN1 tiles. */
 
 import * as THREE from 'three';
 import { roadMaskUniformsGLSL, roadMaskFunctionGLSL } from '../client/shaders/road-mask-glsl.js';
 
-// Material table, indices 0..11 (see 00-overview.md plus USER-REPORTED ISSUE #5:
-// mat 11 = SEA, added by the concurrent pipeline change for flat z=0 ocean on
-// TIN1 tiles). uPalette is a fixed vec3[12] uniform array; the skirt material
-// (255) is special-cased directly in the fragment shader rather than looked up
-// through the palette.
+// Match tin_build.py material IDs. Skirts (255) bypass this palette.
 const MATERIAL_COLORS = [
   '#56637a', // 0  TERRAIN
   '#ff5252', // 1  ROAD_MOTORWAY
@@ -69,14 +58,13 @@ void main() {
 /**
  * Fragment shader: barycentric-edge wireframe via fwidth, per-triangle flat material
  * color from a 12-entry palette uniform, lambert fill shading using the flat normal
- * (not exaggeration-rescaled — acceptable for this phase per 04-client-viewer.md),
+ * (before exaggeration),
  * skirt (material 255) hidden in wire-only mode, and distance fog matching
  * terrain-shader.js's fog mix. uMode 3 ("shaded") is additive — modes 0/1/2 (wire/
  * fill/fill+wire) keep their exact prior code paths and baked-normal lighting;
  * shaded mode ports the Rogaland palette from src/client/shaders/terrain-shader.js
  * (ramp/rock/snow/sea) using a per-fragment normal from screen-space derivatives of
- * vWorld (dFdx/dFdy, computed AFTER exaggeration — see 06-shaded-viewer.md "Design
- * decisions"), and paints roads (mats 1-5) with asphalt + centre/edge lines looked
+ * vWorld after exaggeration, and paints roads (mats 1-5) with markings looked
  * up via the road grid textures built by tin-roadgrid.js, reusing road-mask-glsl.js's
  * low-level segment-distance helpers verbatim.
  */
@@ -140,8 +128,7 @@ vec3 terrainRamp(float zReal, float slope, vec3 N){
   float snowSlope = 1.0 - smoothstep(0.28, 0.55, slope);
   float snowF = snowAlt * snowSlope;
   base = mix(base, snow, snowF);
-  // No ocean layer on the TIN (00-overview.md non-goals); paint the z=0 sheet as sea
-  // wherever a near-flat triangle sits at/near sea level, per 06-shaded-viewer.md.
+  // Paint near-flat sea-level terrain where the tile has no explicit sea face.
   if (zReal < 0.5 && N.z > 0.995) base = vec3(0.10, 0.18, 0.28);
   return base;
 }
@@ -500,10 +487,7 @@ float roadCentreDist(vec2 p) {
   return minDist;
 }
 
-// Road corridor paint (mats 1..5): asphalt base by class, dashed-simplified-to-solid
-// yellow centre line on classes 0-3 (NOT tertiary, class 4 — see 06-shaded-viewer.md),
-// white edge lines on all classes, and a gravel shoulder blend beyond the edge line.
-// halfW per class mirrors ROAD_HALF_W (00-overview.md road constants / tin-roadgrid.js).
+// Roads use white edges, gravel shoulders and yellow centres except on tertiary roads.
 vec3 roadPaint(int cls, vec2 worldXY) {
   float halfW = (cls == 0) ? 6.5 :
                 (cls == 1) ? 5.0 :
@@ -560,8 +544,7 @@ void main() {
     col = (uMode < 1.5) ? shaded : mix(shaded, base, edge);
   } else if (uMode < 3.5) {
     // Shaded mode: per-fragment normal from screen-space derivatives of the
-    // exaggerated world position (NOT the baked flat-normal attribute — that
-    // ignores the exaggeration slider; see 06-shaded-viewer.md).
+    // exaggerated world position so lighting follows the relief slider.
     vec3 fdx = dFdx(vWorld);
     vec3 fdy = dFdy(vWorld);
     vec3 N = normalize(cross(fdx, fdy));
@@ -574,7 +557,7 @@ void main() {
     if (m == 7 || m == 8 || m == 9 || m == 11) {
       // Lake / river / stream / sea: flat colour by class, lambert, plus a cheap
       // fresnel-ish brightening toward pale blue at grazing angles (mat 11 SEA
-      // reuses the old viewer's flat-ocean base colour, see USER-REPORTED ISSUE #5).
+      // uses the main viewer's flat ocean colour).
       vec3 waterCol = (m == 7)  ? vec3(0.1686, 0.3647, 0.5608) :
                       (m == 8)  ? vec3(0.2000, 0.4078, 0.6039) :
                       (m == 11) ? vec3(0.10, 0.18, 0.28) :
@@ -767,7 +750,7 @@ void main() {
  */
 export function createTinMaterial({
   uExag = 1.4,
-  uMode = 3, // shaded is the default mode (06-shaded-viewer.md F1)
+  uMode = 3, // shaded
   bumpStrength = 1.0,
   style = 0,
   fogColor = 0x0a0e16,

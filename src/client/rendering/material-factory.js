@@ -8,8 +8,6 @@ import { vertexShader as buildingVertexShader, fragmentShader as buildingFragmen
 import {
   treeVertexShader,
   treeFragmentShader,
-  billboardVertexShader,
-  billboardFragmentShader,
 } from '../shaders/tree-shader.js';
 import { vertexShader as canopyVertexShader, fragmentShader as canopyFragmentShader } from '../shaders/canopy-shader.js';
 import { vertexShader as waterVertexShader, fragmentShader as waterFragmentShader } from '../shaders/water-shader.js';
@@ -98,21 +96,6 @@ export function createTreeMaterial(uniforms) {
     fragmentShader: treeFragmentShader,
     transparent: true,
     depthWrite: true,
-  });
-}
-
-/**
- * Creates the distant tree billboard material so impostors can face the camera from both sides.
- * The transparent, depthWrite, and DoubleSide options are preserved for alpha-masked conical silhouettes.
- */
-export function createTreeBillboardMaterial(uniforms) {
-  return new THREE.ShaderMaterial({
-    uniforms,
-    vertexShader: billboardVertexShader,
-    fragmentShader: billboardFragmentShader,
-    transparent: true,
-    depthWrite: true,
-    side: THREE.DoubleSide,
   });
 }
 

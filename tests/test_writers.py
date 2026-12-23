@@ -1,39 +1,13 @@
-"""Round-trip tests for BRK1/QUA1 binary writer."""
+"""Tests for FLT1 fault lines."""
 from __future__ import annotations
-from io import BytesIO
 import struct
 
 import numpy as np
+from rasterio.transform import from_origin
+from shapely.geometry import LineString
 
-from geology import writers, polygons
-
-
-def _make_cell(rock_id: int):
-    ring = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
-    p = polygons.PreparedPoly(rings=[ring], rock_id=rock_id)
-    p.centroid = (5.0, 5.0)
-    p.bounds = (0.0, 0.0, 10.0, 10.0)
-    verts2d, tris = polygons.triangulate(p.rings)
-    # add z=0 column
-    verts3d = np.hstack([verts2d, np.zeros((len(verts2d), 1))]).astype(np.float32)
-    return p, verts3d, tris
-
-
-def test_write_polygon_binary_roundtrip(tmp_path):
-    p1, v1, t1 = _make_cell(7)
-    p2, v2, t2 = _make_cell(9)
-    cells = {
-        (0, 0): [(p1, v1, t1)],
-        (1, 0): [(p2, v2, t2)],
-    }
-    out = tmp_path / "x.bin"
-    writers.write_polygons(out, magic=b"BRK1", cells=cells, cell_size=4000.0)
-    # parse back manually
-    data = out.read_bytes()
-    assert data[:4] == b"BRK1"
-    ver, n_cells = struct.unpack_from("<II", data, 4)
-    assert ver == 1 and n_cells == 2
-    # not asserting full structure here — main check is "no exception, magic+counts match"
+import geology_fetch
+from geology import writers
 
 
 def test_write_lines_binary(tmp_path):
@@ -47,3 +21,19 @@ def test_write_lines_binary(tmp_path):
     assert data[:4] == b"FLT1"
     n = struct.unpack_from("<I", data, 4)[0]
     assert n == 2
+
+
+def test_fault_segments_follow_dem_and_use_centred_xy(tmp_path, monkeypatch):
+    monkeypatch.setattr(geology_fetch, "ROOT", tmp_path)
+    line = LineString([(100, 200), (105, 195), (110, 190)])
+    dem = np.array([[10, 12], [16, 18]], dtype=np.float32)
+    geology_fetch._build_fault_layer(
+        [(line, {"OBJTYPE": "Skyveforkastning"})], dem, from_origin(100, 200, 10, 10),
+        dem_w=2, dem_h=2, cx_off=105, cy_off=195,
+    )
+    data = (tmp_path / "faults.bin").read_bytes()
+    assert struct.unpack_from("<4sIB3xI", data) == (b"FLT1", 1, 1, 4)
+    np.testing.assert_allclose(
+        np.frombuffer(data, dtype="<f4", offset=16).reshape(-1, 3),
+        [[-5, 5, 10], [0, 0, 14], [0, 0, 14], [5, -5, 18]],
+    )

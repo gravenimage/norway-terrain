@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createRoadTripSystem, parseRouteBuffer, parseE39Buffer } from '../src/client/features/roadtrip.js';
+import { createRoadTripSystem, parseRouteBuffer } from '../src/client/features/roadtrip.js';
 
 /**
  * Build a minimal route-bin-compatible ArrayBuffer with the given points (each [x,y,z]).
@@ -53,9 +53,7 @@ test('parseRouteBuffer reads header and packed floats', () => {
   assert.ok(Math.abs(r.floats[2 * 4 + 3] - 200) < 1e-3);
 });
 
-test('parseE39Buffer is a back-compat alias of parseRouteBuffer', () => {
-  assert.equal(parseE39Buffer, parseRouteBuffer);
-});
+
 
 test('parseRouteBuffer rejects wrong magic', () => {
   const buf = new ArrayBuffer(20);

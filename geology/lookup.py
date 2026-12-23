@@ -1,10 +1,8 @@
-"""Rock-type / deposit-type ID assignment + JSON sidecar emitter."""
+"""Rock-type / deposit-type ID assignment."""
 from __future__ import annotations
 
 import hashlib
-import json
 from dataclasses import dataclass, field
-from pathlib import Path
 
 
 def _fallback_color(name: str) -> str:
@@ -21,16 +19,12 @@ def _fallback_color(name: str) -> str:
 class Lookup:
     palette: dict[str, str] = field(default_factory=dict)   # name (lowercased) -> hex
     _name_to_id: dict[str, int] = field(default_factory=dict, init=False)
-    _entries: list[dict] = field(default_factory=list, init=False)
+    entries: list[dict] = field(default_factory=list, init=False)
 
     def id_for(self, name: str, scale: str) -> int:
         if name not in self._name_to_id:
-            i = len(self._entries)
+            i = len(self.entries)
             colour = self.palette.get(name.lower(), _fallback_color(name))
-            self._entries.append({"name": name, "color": colour, "scale": scale})
+            self.entries.append({"name": name, "color": colour, "scale": scale})
             self._name_to_id[name] = i
         return self._name_to_id[name]
-
-    def write(self, path: Path) -> None:
-        out = {str(i): e for i, e in enumerate(self._entries)}
-        path.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -1,16 +1,16 @@
 import { test, expect } from '@playwright/test';
 import { startViewerServer } from './helpers/viewer-server.mjs';
-import { applyPreset, openViewer, unexpectedConsoleMessages, VIEWER_PRESETS } from './helpers/viewer-page.mjs';
+import { applyPreset, loadViewer, collectErrors, VIEWER_PRESETS } from './helpers/viewer-page.mjs';
 
 const PRESET_NAMES = Object.keys(VIEWER_PRESETS);
 
 for (const name of PRESET_NAMES) {
-  test(`viewer visual baseline: ${name}`, async () => {
+  test(`viewer visual baseline: ${name}`, async ({ page }) => {
     test.setTimeout(120_000);
     const server = await startViewerServer({ port: 8800 + PRESET_NAMES.indexOf(name) });
-    const { browser, page, consoleMessages } = await openViewer(server.viewerUrl);
-
     try {
+      const errors = collectErrors(page);
+      await loadViewer(page, server.viewerUrl);
       await applyPreset(page, VIEWER_PRESETS[name]);
       // Wait for the streaming LOD renderer to reach a quiescent state:
       // tile cache size + drawn-tile count must remain unchanged for several
@@ -33,9 +33,8 @@ for (const name of PRESET_NAMES) {
       });
       const buf = await page.screenshot({ animations: 'disabled', fullPage: false });
       expect(buf).toMatchSnapshot(`viewer-${name}.png`, { maxDiffPixelRatio: 0.05 });
-      expect(unexpectedConsoleMessages(consoleMessages)).toEqual([]);
+      expect(errors).toEqual([]);
     } finally {
-      await browser.close();
       await server.stop();
     }
   });

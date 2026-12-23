@@ -19,7 +19,7 @@ varying float vBaseZ;
 varying float vDist;
 void main(){
   float baseZ = position.z;
-  // canopy thickness from elevation band (matches forest_polys.py)
+  // Seed meshes store ground height. Add canopy thickness by elevation here.
   float h;
   if (baseZ < 50.0)       h = 15.0;
   else if (baseZ < 200.0) h = 12.5;

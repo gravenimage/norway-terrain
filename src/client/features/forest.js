@@ -2,7 +2,6 @@
 import { FOREST_CONTRACT, parseForestBuffer } from './forest-parse.js';
 export { FOREST_CONTRACT, parseForestBuffer };
 import { parseCanopyBuffer } from './canopy.js';
-import { createNullObstacles } from '../services/placement-obstacles.js';
 import {
   CANOPY_RANGE_FADE_FLOOR_FRACTION,
   CANOPY_RANGE_INNER_DELTA_METRES,
@@ -29,7 +28,7 @@ const NULL_PROGRESS = {
  * mis-wired the composition root; we throw a clear error instead of letting
  * a deeper undefined-access trip first.
  */
-export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {}, THREE, treesGroup, canopyGroup, treeUniforms, canopyUniforms, elevationMax = 14835, obstacles = createNullObstacles(), progress = NULL_PROGRESS }) {
+export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {}, THREE, treesGroup, canopyGroup, treeUniforms, canopyUniforms, elevationMax = 14835, obstacles = null, progress = NULL_PROGRESS }) {
   if (!THREE) throw new Error('createForestSystem: THREE is required');
   if (!treesGroup) throw new Error('createForestSystem: treesGroup is required');
   if (!canopyGroup) throw new Error('createForestSystem: canopyGroup is required');
@@ -144,15 +143,14 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
         try {
           if (data.type === FWR_READY) {
             clearTimeout(deadline);
-            const [builders, materials] = await Promise.all([
+            const [builders, materials, snapshot] = await Promise.all([
               import('./geometry-builders.js'), import('../rendering/material-factory.js'),
-              obstacles.roadsReady, obstacles.buildingsReady,
+              obstacles?.ready,
             ]);
             if (active !== worker) return;
             treeGeom ??= builders.makeTreeGeometry();
             treeMaterial ??= materials.createTreeMaterial(treeUniforms);
-            const snapshot = obstacles.serializeForWorker();
-            worker.postMessage({ type: FWS_INIT, base, obstacles: snapshot }, obstacles.collectTransferables(snapshot));
+            worker.postMessage({ type: FWS_INIT, base, obstacles: snapshot ?? null });
             initialized = true;
             report();
           } else if (data.type === FWR_ERROR) {

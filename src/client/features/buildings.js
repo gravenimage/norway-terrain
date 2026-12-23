@@ -30,9 +30,9 @@ const PAL = [
 ];
 
 /**
- * Choose a roof color from parsed BLD1 type/color indices for instanced houses.
+ * Choose a roof color from a BLD1 type for instanced houses.
  */
-function roofFor(typeIdx, colorIdx){
+function roofFor(typeIdx){
   if (typeIdx === 0 || typeIdx === 3) return [0.16,0.16,0.18]; // dark slate
   if (typeIdx === 1) return [0.32,0.30,0.28];
   return [0.45,0.45,0.43];
@@ -89,36 +89,114 @@ export function parseBuildingsBuffer(buffer) {
   return { n, records, bins };
 }
 
-/**
- * Create the stateful building renderer. THREE, buildingsGroup,
- * buildingUniforms, and buildingMaterial are shared references; buildingCells
- * is owned culling state. Scene is accepted for API symmetry. Uniforms are
- * mutated in place, load() is fire-and-forget, and visibility is combined with
- * amenities elsewhere through the shared showBld toggle.
- */
-export function createBuildingSystem({ camera, roadTerrain, invalidate = () => {}, THREE, scene, buildingsGroup, buildingUniforms, buildingMaterial, elevationMax = 14835, obstacles = null }) {
-  void scene;
-  const buildingCells = [];
+/** Share BLD1 instance attributes and culling. Only TIN filters footprints
+ * and sinks houses below ground. The main viewer drapes visible cells. */
+export function createBuildingLayer({ THREE, group, uniforms, material, elevationMax, roadTerrain }) {
+  const cells = [];
   const cellSphere = THREE.Sphere ? new THREE.Sphere() : null;
-  const cellCenter = THREE.Vector3 ? new THREE.Vector3() : null;
+
+  function addCell(houseGeom, records, idxArr, { footprints, sink = 0 } = {}) {
+    const m = idxArr.length;
+    if (!m) return 0;
+    const iPos = new Float32Array(m * 3);
+    const iSize = new Float32Array(m * 3);
+    const iRot = new Float32Array(m);
+    const iWallColor = new Float32Array(m * 3);
+    const iRoofColor = new Float32Array(m * 3);
+    const iRoofH = new Float32Array(m);
+    let bxMin = Infinity, byMin = Infinity, bxMax = -Infinity, byMax = -Infinity;
+    let w = 0;
+    for (let k = 0; k < m; k += 1) {
+      const idx = idxArr[k];
+      const cx = records.cx[idx];
+      const cy = records.cy[idx];
+      if (footprints?.blockedAt(cx, cy)) continue;
+      const bz = records.bz[idx];
+      const L = records.length[idx];
+      const W = records.width[idx];
+      const H = records.height[idx];
+      const a = records.angle[idx];
+      const t = records.type[idx];
+      const rf = records.roof[idx];
+      const ci = records.color[idx];
+      iPos[w * 3 + 0] = cx; iPos[w * 3 + 1] = cy; iPos[w * 3 + 2] = bz - sink;
+      iSize[w * 3 + 0] = L; iSize[w * 3 + 1] = W; iSize[w * 3 + 2] = H;
+      iRot[w] = a;
+      const wc = PAL[ci] || PAL[1];
+      iWallColor[w * 3 + 0] = wc[0]; iWallColor[w * 3 + 1] = wc[1]; iWallColor[w * 3 + 2] = wc[2];
+      const rc = roofFor(t);
+      iRoofColor[w * 3 + 0] = rc[0]; iRoofColor[w * 3 + 1] = rc[1]; iRoofColor[w * 3 + 2] = rc[2];
+      let rh = 0;
+      if (rf === 1) rh = Math.min(0.55 * W, 4.5);
+      else if (rf === 2) rh = Math.min(0.40 * W, 3.5);
+      iRoofH[w] = rh;
+      if (cx < bxMin) bxMin = cx; if (cy < byMin) byMin = cy;
+      if (cx > bxMax) bxMax = cx; if (cy > byMax) byMax = cy;
+      w += 1;
+    }
+    if (!w) return 0;
+    const cellCx = (bxMin + bxMax) / 2, cellCy = (byMin + byMax) / 2;
+    const radius = Math.hypot(bxMax - cellCx, byMax - cellCy) + 60;
+    const ig = new THREE.InstancedBufferGeometry();
+    ig.setAttribute('position', houseGeom.getAttribute('position'));
+    ig.setAttribute('normal', houseGeom.getAttribute('normal'));
+    ig.setAttribute('aPart', houseGeom.getAttribute('aPart'));
+    for (const [name, array] of Object.entries({ iPos, iSize, iRot, iWallColor, iRoofColor, iRoofH })) {
+      const size = array.length / m;
+      ig.setAttribute(name, new THREE.InstancedBufferAttribute(array.subarray(0, w * size), size));
+    }
+    ig.instanceCount = w;
+    const mesh = new THREE.Mesh(ig, material);
+    mesh.frustumCulled = false;
+    group.add(mesh);
+    cells.push({ mesh, cx: cellCx, cy: cellCy, radius });
+    return w;
+  }
+
+  function cull({ camera, frustum, rangeMetres }) {
+    if (!group.visible || !cellSphere) return;
+    const halfHeight = elevationMax * uniforms.uExag.value * 0.5;
+    for (const cell of cells) {
+      cellSphere.center.set(cell.cx, cell.cy, halfHeight);
+      cellSphere.radius = cell.radius + halfHeight + 30;
+      const dist = camera.position.distanceTo(cellSphere.center);
+      cell.mesh.visible = dist - cell.radius < rangeMetres && frustum.intersectsSphere(cellSphere);
+      if (cell.mesh.visible) roadTerrain?.drape(cell);
+    }
+  }
+
+  function setRange(rangeMetres) {
+    uniforms.uFadeFar.value = rangeMetres;
+    uniforms.uFadeNear.value = computeFadeRange(rangeMetres, {
+      bandMetres: BUILDING_FADE_BAND_METRES,
+      floorFraction: BUILDING_FADE_FLOOR_FRACTION,
+    });
+  }
 
   return {
-    /**
-     * Fire-and-forget load() for buildings.bin: imports the house geometry,
-     * parses BLD1 seeds, creates one instanced mesh per 8000 m bin, adds meshes
-     * to buildingsGroup, and records cell bounds for range/frustum culling.
-     */
+    addCell, cull, setRange,
+    setVisible(visible) { group.visible = visible; },
+    setExaggeration(value) { uniforms.uExag.value = value; },
+  };
+}
+
+export function createBuildingSystem({
+  camera, roadTerrain, invalidate = () => {}, THREE, buildingsGroup, buildingUniforms,
+  buildingMaterial, elevationMax = 14835, obstacles = null,
+}) {
+  const { addCell, ...layer } = createBuildingLayer({
+    THREE, group: buildingsGroup, uniforms: buildingUniforms, material: buildingMaterial,
+    elevationMax, roadTerrain,
+  });
+  return {
+    ...layer,
     async load() {
       const [{ makeHouseGeometry }, { n, records, bins, grid }] = await Promise.all([
         import('./geometry-builders.js'),
         readAsset('buildings.bin').then(ab => prepareLayer('buildings', ab, {}, prepareBuildings)),
       ]);
-      if (obstacles && typeof obstacles.setBuildings === 'function') {
-        // Publish parsed building footprints to the placement obstacle service so tree generation
-        // can avoid roofs. Called before mesh construction so trees never need to wait on three.js
-        // work that is unrelated to their decision-making.
-        obstacles.setBuildings({ records, n, grid });
-      }
+      // Forest placement only needs the grid, so it can start before the meshes.
+      obstacles?.setBuildings(grid);
       const houseGeom = makeHouseGeometry();
       let totalCells = 0;
       const distance = ids => Math.hypot(records.cx[ids[0]] - camera.position.x, records.cy[ids[0]] - camera.position.y);
@@ -131,104 +209,10 @@ export function createBuildingSystem({ camera, roadTerrain, invalidate = () => {
           await yieldToBrowser();
           budget.reset();
         }
-        const m = idxArr.length;
-        if (!m) continue;
-        const iPos = new Float32Array(m * 3);
-        const iSize = new Float32Array(m * 3);
-        const iRot = new Float32Array(m);
-        const iWallColor = new Float32Array(m * 3);
-        const iRoofColor = new Float32Array(m * 3);
-        const iRoofH = new Float32Array(m);
-        let bxMin = Infinity, byMin = Infinity, bxMax = -Infinity, byMax = -Infinity;
-        for (let k = 0; k < m; k++){
-          const idx = idxArr[k];
-          const cx = records.cx[idx];
-          const cy = records.cy[idx];
-          const bz = records.bz[idx];
-          const L  = records.length[idx];
-          const W  = records.width[idx];
-          const H  = records.height[idx];
-          const a  = records.angle[idx];
-          const t  = records.type[idx];
-          const rf = records.roof[idx];
-          const ci = records.color[idx];
-          iPos[k*3+0] = cx; iPos[k*3+1] = cy; iPos[k*3+2] = bz;
-          iSize[k*3+0] = L; iSize[k*3+1] = W; iSize[k*3+2] = H;
-          iRot[k] = a;
-          const wc = PAL[ci] || PAL[1];
-          iWallColor[k*3+0] = wc[0]; iWallColor[k*3+1] = wc[1]; iWallColor[k*3+2] = wc[2];
-          const rc = roofFor(t, ci);
-          iRoofColor[k*3+0] = rc[0]; iRoofColor[k*3+1] = rc[1]; iRoofColor[k*3+2] = rc[2];
-          let rh = 0;
-          if (rf === 1) rh = Math.min(0.55 * W, 4.5);
-          else if (rf === 2) rh = Math.min(0.40 * W, 3.5);
-          iRoofH[k] = rh;
-          if (cx < bxMin) bxMin = cx; if (cy < byMin) byMin = cy;
-          if (cx > bxMax) bxMax = cx; if (cy > byMax) byMax = cy;
-        }
-        const cellCx = (bxMin + bxMax) / 2, cellCy = (byMin + byMax) / 2;
-        const radius = Math.hypot(bxMax - cellCx, byMax - cellCy) + 60;
-        const ig = new THREE.InstancedBufferGeometry();
-        ig.setAttribute('position', houseGeom.getAttribute('position'));
-        ig.setAttribute('normal',   houseGeom.getAttribute('normal'));
-        ig.setAttribute('aPart',    houseGeom.getAttribute('aPart'));
-        ig.setAttribute('iPos',       new THREE.InstancedBufferAttribute(iPos, 3));
-        ig.setAttribute('iSize',      new THREE.InstancedBufferAttribute(iSize, 3));
-        ig.setAttribute('iRot',       new THREE.InstancedBufferAttribute(iRot, 1));
-        ig.setAttribute('iWallColor', new THREE.InstancedBufferAttribute(iWallColor, 3));
-        ig.setAttribute('iRoofColor', new THREE.InstancedBufferAttribute(iRoofColor, 3));
-        ig.setAttribute('iRoofH',     new THREE.InstancedBufferAttribute(iRoofH, 1));
-        ig.instanceCount = m;
-        const mesh = new THREE.Mesh(ig, buildingMaterial);
-        mesh.frustumCulled = false;
-        buildingsGroup.add(mesh);
-        buildingCells.push({ mesh, cx: cellCx, cy: cellCy, radius });
-        totalCells++;
+        if (addCell(houseGeom, records, idxArr)) totalCells++;
       }
       document.getElementById('hud').insertAdjacentHTML('beforeend',
         `<br>buildings: ${n.toLocaleString()} in ${totalCells} cells`);
-    },
-    /**
-     * Update per-cell mesh visibility using the caller-supplied range threshold,
-     * the frustum, and elevationMax-inflated bounding spheres.
-     */
-    cull({ camera, frustum, rangeMetres }) {
-      if (!buildingsGroup.visible || !cellCenter || !cellSphere) return;
-      const exag = buildingUniforms.uExag.value;
-      for (const cell of buildingCells){
-        cellCenter.set(cell.cx, cell.cy, elevationMax * exag * 0.5);
-        cellSphere.center.copy(cellCenter);
-        cellSphere.radius = cell.radius + elevationMax * exag * 0.5 + 30;
-        const dist = camera.position.distanceTo(cellCenter);
-        const visible = (dist - cell.radius) < rangeMetres && frustum.intersectsSphere(cellSphere);
-        cell.mesh.visible = visible;
-        if (visible) roadTerrain?.drape(cell);
-      }
-    },
-    /**
-     * Set building group visibility; the application pairs this with amenities
-     * for the combined showBld visibility invariant.
-     */
-    setVisible(visible) {
-      buildingsGroup.visible = visible;
-    },
-    /**
-     * Mutate building fade uniforms in place. Far equals rangeMetres and near is
-     * max(rangeMetres - 4000, rangeMetres * 0.7), the building LOD fade window.
-     */
-    setRange(rangeMetres) {
-      buildingUniforms.uFadeFar.value = rangeMetres;
-      buildingUniforms.uFadeNear.value = computeFadeRange(rangeMetres, {
-        bandMetres: BUILDING_FADE_BAND_METRES,
-        floorFraction: BUILDING_FADE_FLOOR_FRACTION,
-      });
-    },
-    /**
-     * Mutate the shared building exaggeration uniform in place for all building
-     * instances.
-     */
-    setExaggeration(value) {
-      buildingUniforms.uExag.value = value;
     },
   };
 }

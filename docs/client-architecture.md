@@ -1,67 +1,62 @@
-# Client Architecture
+# Developer guide
 
-The browser client starts in `viewer.html`, imports `src/client/init.js`, and initializes browser-native ES modules under `src/client/`.
+[Run and build the viewers](../README.md) from the repository root. Treat the parsers, writers and their round-trip tests as the format references.
 
-## Module ownership
+## Main viewer
 
-- `core/`: constants, binary helpers, coordinate transforms, and UI-controlled app state.
-- `terrain/`: tile pyramid math, height texture contracts, tile cache, mesh pool, and LOD traversal.
-- `rendering/`: scene setup, camera persistence, frustum updates, material factories, render loop, and compass.
-- `shaders/`: shader source strings moved from the original viewer without formula changes.
-- `overlays/`: roads, geology, contours, faults, and click-to-identify.
-- `features/`: buildings, forest/canopy, water, amenities, road-trip camera, place-name labels, and geometry builders.
-- `ui/`: DOM controls and HUD updates.
+`viewer.html` loads local Three.js modules. `src/client/init.js` connects the scene, UI, layer systems and workers. Source paths below are relative to `src/client/`.
 
-## Preserved contracts
+- `core/load.js` retries transient requests. `ui/progress.js` exposes layer failures and retry actions. Roads, the forest index, labels and the route can start independently. Building data waits for an in-range view. Geology loads on demand.
+- `rendering/render-loop.js` schedules frames on changes. The drive advances the camera before terrain selection and culling. Async work that changes the visible scene must invalidate it. Materials share uniform objects by reference.
+- `terrain/terrain-lod.js` selects a quadtree cover, uses parent textures while children load and recycles meshes. `terrain/road-terrain.js` requests nearby detailed tiles through a single worker. Resident detail replaces the corresponding grid. The same triangles supply driving and placement heights.
+- `services/placement-obstacles.js` connects the road and building indexes to forest placement. `features/forest.js` manages canopy and detailed tree cells. `viewer_packs.py` prepares reusable packs for `serve.py` and the browser can fall back to the regional binaries.
 
-- Height texture sampling keeps the original Y-flip behavior.
-- Geology raster sampling keeps the original no-flip behavior.
-- Shared uniforms are passed by reference.
-- Terrain meshes are recycled each frame before quadtree traversal.
-- Render-loop order remains controls, recycle, frustum, terrain, feature culling, cache eviction, render, compass.
-- UI controls preserve the original labels, ranges, and side effects.
+## Coordinates and caches
 
-## FeatureSystem protocol
+The source is EPSG:25833 in metres. The scene subtracts the centre of the square root in `tiles/meta.json`. X points east, Y north and Z up. Keep stored elevations unexaggerated. Tile rows increase southwards, so the height shader flips texture Y. Geology has its own sampling convention.
 
-The `create*System` factories converge on a shared shape so the render loop
-and UI controls can iterate systems generically. Each method is optional —
-systems implement only what applies.
+| Data | Selected by | Contents |
+| --- | --- | --- |
+| `tiles/` | Always supplies metadata | Mapbox RGB height pyramid for the regular grid |
+| `road-tiles/` | `X-Road-Index` or `meta.roadIndex` | Detailed RDT1 road and ground meshes |
+| `lake-tiles/` | `X-Lake-Index` or `meta.lakeIndex` | Combined RDT1 meshes and a matching PNG pyramid |
+| `.viewer-cache/` | `X-Forest-Index` | Versioned seed and canopy packs |
 
-| Method | Purpose |
+The main viewer uses one detail index at a time. For static hosting, copy the complete cache directory and set the corresponding metadata field to its relative index path, e.g. `"lakeIndex": "lake-tiles/index.json"`. Keep the combined PNGs with their own meshes. They store filtered coverage in the otherwise constant red byte of local elevations. Sampling them as regular Mapbox RGB corrupts heights.
+
+`road_tiles.py` writes tile-local vertices, indices and a material byte per face. `terrain/road-surface.js` reads them. Ground is 0, roads 1–5, bridges 6–10 and tunnels 11–15. Bit 4 marks a span used by a saved drive. Water is 32. `lake_tiles.py` estimates each lake level before clipping, then constrains shorelines and gives pavement priority. The worker splits vertices at material boundaries for shading.
+
+The experimental viewers in `src/tin/` use a separate pyramid. `tin_build.py` writes TIN1 tiles and FPR1 placement footprints. `tin_geom.py` contains geometry operations. Check `tin-parse.js`, `tin-footprints.js` and `tin-lod.js` when changing those formats or tile selection. The main mesh builder also imports geometry and triangulation helpers from the TIN pipeline.
+
+## Offline data producers
+
+| Inputs and outputs | Scripts at the repository root |
 | --- | --- |
-| `load()` | Fire-and-forget async loader. Returns `Promise<void>`. Composite systems (forest, geology) wrap their sub-loaders here so callers see one entry point. |
-| `update(ctx)` | Per-frame update. `ctx = { dt, camera, time }`. Used by labels (re-evaluate visibility) and roadtrip (advance camera). |
-| `cull(ctx)` | Per-frame visibility refresh. `ctx = { camera, frustum, rangeMetres? }`. Distinct from `update` so the render loop can pass the live frustum once. |
-| `setVisible(arg)` | Toggle the whole system. `arg` is normally a boolean; `roads` accepts `{ roads, towns }` to flip both sub-groups in one call. |
-| `setExaggeration(value)` | Mirror the global exaggeration into the system's owned uniforms / meshes. |
-| `setRange(metres)` | Optional. Set the system's far visibility / fade range. |
-| `dispose()` | Optional. Release GPU resources. Currently unused — the viewer is a single-page app. |
+| Elevation raster and grid pyramid | `densify.py`, `pyramid.py` |
+| Roads, boundaries, buildings and amenities | `osm_fetch.py`, `buildings_fetch.py`, `amenities_fetch.py` |
+| Routes and `trips.json`, place labels | `extract_route.py`, `extract_named_features.py` |
+| Tree seeds, canopy and fallback grid water | `forest_polys.py`, `water_polys.py` and shared `worldcover.py` |
+| Mapped water polygons and river lines | `water_fetch.py` |
+| Bedrock, Quaternary deposits and faults | `geology_fetch.py` |
 
-### Current adoption
+The tracked `osm_raw.json` preserves bridge and tunnel tags. Keep it consistent with `osm.bin`. The main viewer uses TRE2 seeds and still accepts TRE1. Regenerating regional assets can overwrite tracked files. Use synthetic fixtures for routine changes.
 
-- `forest`, `geology` expose composite `load()` plus the legacy
-  `loadTrees`/`loadCanopy` and `loadBedrock`/`loadQuaternary` for tests and
-  partial loading.
-- `roads` exposes `setVisible({ roads, towns })` plus the legacy
-  `setRoadsVisible`/`setTownsVisible`.
-- `labels` exposes `setExaggeration` (alias of `setExag`) and `cull(ctx)`
-  (alias of `update(camera)`) for protocol parity.
-- Everything else (`buildings`, `water`, `amenities`, `faults`, `roadtrip`,
-  `compass`, `terrainLod`) already followed the protocol.
+## Verification
 
-When adding a new feature system, prefer the protocol method names from the
-table above and document any deliberate deviations at the top of the module.
+Run `npm ci` before the JS suites. Browser tests need Playwright Chromium. Run the larger suites individually on memory-constrained machines.
 
-## Factory naming
+| Command | Coverage |
+| --- | --- |
+| `npm test` | Browser-free JS and Python checks. Skips regional TIN probes |
+| `npm run test:integration` | Client tests, main browser smoke and full Python suite, run sequentially |
+| `npm run test:client` | Browser-free viewer and TIN unit tests |
+| `python -m unittest tests.test_viewer_packs` | Forest packs, HTTP headers and cache discovery |
+| `npm run test:python` | Python pipeline tests via uv, including integration probes with local data |
+| `node --test tests-js/road-render.test.mjs` | Isolated WebGL road render |
+| `npm run test:roads` | Both drives and seams in the roads-only cache |
+| `npm run test:lakes` | Same audits on the combined cache and an isolated Mosvatnet WebGL render |
+| `npm run test:viewer`, `npm run test:stream:browser` | Main viewer boot, controls, streaming and recovery |
+| `npm run test:viewer:visual` | Playwright screenshot comparisons |
+| `npm run test:tin` | All five render modes on one real Byrkjedal z6 tile with small scenery fixtures |
 
-The codebase uses three factory prefixes with distinct semantics:
-
-- `create*` — Owns its own state. Returns an object exposing the
-  FeatureSystem methods. Most modules use this (`createBuildingSystem`,
-  `createForestSystem`, …).
-- `attach*` — Wires shared references to DOM or already-created systems.
-  Does not own state. Returns `void` or a small unbind handle. Examples:
-  `attachControls`, `attachRoadTripPanel`, `attachIdentifyHandlers`.
-- `make*` — Constructs a one-shot artifact (typically geometry).
-  Returns the artifact, not a system. Examples: `makeHouseGeometry`,
-  `makeTreeGeometry`, `makeTileEdgeGeometry`.
+The route audit samples every metre, checks 4 m of pavement for at most 5 cm of transverse height variation and reports nominal shoulders separately. The seam check compares adjoining tile edges. For manual checks, try both drives, toggle roads near water, zoom across a shoreline, and confirm scenery returns after moving away and back. Check geology picking and camera persistence when changing coordinates. Use `?debug=1` for frame timings.

@@ -2,7 +2,7 @@
  * @file Tests for the TIN1 parser (tin-parse.js) and tile geometry expansion
  * (tin-geometry.js). The fixture is built in-test with raw DataView writes so the
  * byte layout — including the three 4-byte padding points after vflags, after tri,
- * and after mat — is pinned exactly to docs/plans/2026-07-04-tin-wireframe/00-overview.md.
+ * and after mat — matches the writer in tin_build.py.
  */
 
 import { test } from 'node:test';

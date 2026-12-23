@@ -206,7 +206,6 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
     camera,
     invalidate,
     THREE,
-    scene,
     buildingsGroup,
     buildingUniforms,
     buildingMaterial,
@@ -249,7 +248,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   // instead, the terrain fragment shader looks up the nearest road segment
   // for each pixel via a coarse spatial grid (built from osm.bin at load
   // time) and tints the terrain colour where the pixel falls within road
-  // half-width of a segment. See buildRoadOverlay() below. The same uniforms
+  // half-width of a segment. See core/road-grid.js. The same uniforms
   // are shared by reference into water/canopy/tree materials so those shaders
   // can discard fragments inside the road footprint and stop occluding the
   // painted road.
@@ -383,7 +382,6 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   // ---------- quadtree LOD ----------
   const roadSystem = createRoadSystem({
     THREE,
-    scene,
     roadUniforms,
     overlayUniforms,
     roadsGroup,
@@ -510,13 +508,6 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
     invalidate();
     switch (name) {
       case 'exag': {
-        overlayUniforms.uExag.value = value;
-        buildingUniforms.uExag.value = value;
-        treeUniforms.uExag.value = value;
-        canopyUniforms.uExag.value = value;
-        waterUniforms.uExag.value = value;
-        amenityAreaUniforms.uExag.value = value;
-        amenityPropUniforms.uExag.value = value;
         roadSystem.setExaggeration(value);
         buildingSystem.setExaggeration(value);
         forestSystem.setExaggeration(value);

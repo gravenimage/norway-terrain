@@ -4,7 +4,7 @@ import { parseFootprints, blockedAt, createTinFootprints } from '../src/tin/tin-
 
 /**
  * Builds a minimal synthetic FPR1 buffer with the same layout tin_build.py's
- * write_fpr1 emits (00-overview.md "Binary format: FPR1"): magic, version,
+ * write_fpr1 emits (magic, version,
  * nCells, centerX/Y, cellSize, then per cell int32 kx/ky + uint32 nPolys, then
  * per poly uint8 kind/cls/flags/pad + uint16 nPts/pad2 + float32 x,y pairs
  * (ring NOT repeating the closing point, matching the on-disk convention).

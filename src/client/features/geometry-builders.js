@@ -252,26 +252,3 @@ export function makeTreeGeometry(){
   g.setAttribute('aPart',    new THREE.BufferAttribute(parts, 1));
   return g;
 }
-
-/**
- * Build the tree billboard THREE.BufferGeometry for forest impostors.
- * Produces aQuad corner coordinates plus a dummy position attribute and uint16
- * index buffer; forest shader expands instances in camera-facing space.
- */
-export function makeTreeBillboardGeometry(){
-  // 4 verts: bottom-left, bottom-right, top-right, top-left
-  // aQuad.x in [-1, 1], aQuad.y in [0, 1] (0 = base, 1 = top)
-  const aQuad = new Float32Array([
-    -1, 0,
-     1, 0,
-     1, 1,
-    -1, 1,
-  ]);
-  const pos = new Float32Array([0,0,0, 0,0,0, 0,0,0, 0,0,0]); // unused, expanded in vs
-  const idx = new Uint16Array([0, 1, 2, 0, 2, 3]);
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.setAttribute('aQuad',    new THREE.BufferAttribute(aQuad, 2));
-  g.setIndex(new THREE.BufferAttribute(idx, 1));
-  return g;
-}

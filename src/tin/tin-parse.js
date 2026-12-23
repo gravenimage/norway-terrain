@@ -1,9 +1,6 @@
-/**
- * @file Pure parser for the TIN1 binary tile format (`tin/{z}/{x}/{y}.bin`). No THREE
- * import — this module must be importable under plain `node --test`. Layout and field
- * names follow docs/plans/2026-07-04-tin-wireframe/00-overview.md's "Binary format: TIN1"
- * section exactly (little-endian, three 4-byte padding points after vflags, tri, mat).
- */
+/** @file TIN1 reader. Match the four-byte alignment in tin_build.py. */
+
+import { readMagic } from '../client/core/binary.js';
 
 const MAGIC = 'TIN1';
 const SUPPORTED_VERSION = 1;
@@ -36,10 +33,7 @@ export function parseTin1(arrayBuffer) {
 
   const view = new DataView(arrayBuffer);
 
-  let magic = '';
-  for (let i = 0; i < 4; i += 1) {
-    magic += String.fromCharCode(view.getUint8(i));
-  }
+  const magic = readMagic(view, 0, 4);
   if (magic !== MAGIC) {
     throw new Error(`tin1: bad magic "${magic}", expected "${MAGIC}"`);
   }

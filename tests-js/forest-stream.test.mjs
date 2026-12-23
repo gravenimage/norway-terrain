@@ -92,8 +92,8 @@ test('forest handles worker loss, delayed obstacles, teleport and eviction witho
     await workerReady;
     await tick();
     assert.equal(treesGroup.children.length, 0);
-    obstacles.markRoadsEmpty();
-    obstacles.markBuildingsEmpty();
+    obstacles.setRoads(null);
+    obstacles.setBuildings(null);
     async function ready(i) {
       for (let attempt = 0; attempt < 100; attempt++) {
         move(i);

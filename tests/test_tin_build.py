@@ -1,4 +1,4 @@
-"""Tests for tin_build.py (Package C, TIN tile builder).
+"""Tests for the TIN tile builder.
 
 Run via:
   uv run --with pytest --with numpy --with shapely --with scipy --with triangle \
@@ -169,7 +169,7 @@ def _make_synthetic_level_context(z, x, y, road_z=55.0, lake_level=40.0):
 
     # a road running most of the tile's height, cls 0 (motorway, half-width 6.5*1.1=7.15).
     # Kept clear of the tile border on purpose: border-lattice vertices always keep pure
-    # DEM z (00-overview.md's crack-free guarantee), even where they'd otherwise fall
+    # DEM z so adjacent tiles agree, even where they would otherwise fall
     # inside a corridor polygon, so a road that exits through the border is *not*
     # perfectly flat exactly at that seam -- an accepted, documented tradeoff, not
     # something this flatness test should exercise.
@@ -430,7 +430,7 @@ def test_byrkjedal_subset_spot_checks():
 
 
 # ---------------------------------------------------------------------------
-# E1 probes (05-validation.md). All require a built `tin/` subset; each skips
+# Integration probes require a built TIN subset. Each skips
 # cleanly when tin/meta.json is absent so the rest of the suite stays green
 # without a build. Do not duplicate test_byrkjedal_subset_spot_checks above
 # (road flatness) -- these four cover carve depth, shoreline crispness, tile
@@ -581,9 +581,7 @@ def test_water_carve_depth_subset():
             # axes); see the distribution asserts after the loop. Steep-channel
             # stations are counted and reported, not asserted: with the
             # monotone non-increasing water profile, carve depth on steep runs
-            # legitimately exceeds the band (documented limitation in
-            # RESULTS.md; slope-aware stream banks are the designed future
-            # fix).
+            # legitimately exceeds the band on steep slopes.
             min_bank_z = float(np.min(tile["vz"][near_banks]))
             diff = min_bank_z - water_z
 
@@ -823,48 +821,9 @@ def test_shoreline_crispness_top10_lakes():
 
 @pytest.mark.subset
 def test_border_identity_adjacent_z6_tiles():
-    """Every horizontally/vertically adjacent pair of built z6 tiles must
-    share bit-identical (x, y, z) sets for their base (non-skirt) vertices
-    lying on the shared edge -- the crack-free-by-construction guarantee in
-    00-overview.md, exercised end-to-end over the real built subset (the
-    unit tests in this file already cover the border-lattice math in
-    isolation; this is the integration-level check).
-
-    History (see RESULTS.md): this originally failed on all 76 adjacent z6
-    pairs. Root cause: interior points (quadtree leaf corners, per-tile lake
-    grids) landing on -- or within half a uint16 quantum (~3 cm) of, thereby
-    QUANTIZING onto -- the tile border, where each side generates them
-    independently. Fixed in tin_build.build_tile by dropping all interior
-    terrain/feature points within one xy quantum (size/65535) of the border,
-    so only the fixed border lattice and deterministic constraint crossings
-    contribute edge vertices.
-
-    Second fix (see RESULTS.md): even with interior points excluded, edge
-    vertices produced by per-tile constraint noding can differ across the
-    seam -- dedupe-collision winners and chain ownership are per-tile, and
-    sub-5 cm clipped slivers can be dropped on one side only. tin_build now
-    assigns every on-border vertex a provenance-INDEPENDENT z from global
-    feature data (corridor -> road profile, water -> carved profile, lake ->
-    level, else DEM), so both sides agree wherever they share a vertex, and
-    an unshared vertex still lies on the neighbour's edge profile up to
-    feature-scale detail.
-
-    The criterion this probe therefore checks is the one that matters
-    visually: NO CRACK. For every base vertex on the shared edge of either
-    tile, its z must be within 0.05 m of the OTHER tile's piecewise-linear
-    edge profile evaluated at the same along-edge coordinate.
-
-    Two-tier tolerance: >= 95% of pairs must be within 0.05 m; every pair
-    must be within the skirt drop (3*tol+12 -- gaps under the skirt depth
-    cannot show as holes; the full region showed a 0.4% tail up to ~7.7 m on
-    extreme fjord-cliff seams, hence the deepened skirt). The tail case is an edge vertex present on one
-    side only (per-tile noding can drop sub-5 cm clipped slivers, and
-    feature-x-feature crossings can land exactly on a border line on one
-    side), whose z then rides real DEM curvature between the neighbour's
-    lattice points -- observed only on near-vertical rock, worst 0.45 m,
-    fully hidden by the 3*tol+1 = 3.25 m skirts. The designed exactness fix
-    (globally precomputed constraint-x-border crossings injected into both
-    tiles) is documented in RESULTS.md and not currently needed.
+    """Compare each non-skirt border vertex against the adjacent tile's
+    interpolated edge. Clipping slivers can leave different vertex counts.
+    Require 95% of pairs within 5 cm and all gaps within skirt depth.
     """
     tin_dir, meta = _require_subset_meta()
     z = 6

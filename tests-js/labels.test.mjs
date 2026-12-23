@@ -142,7 +142,7 @@ test('createLabelSystem updates sprite Z when exag changes', () => {
   assert.equal(sprite.position.z, 100 * 1.0 + 75);
 
   exag = 2.5;
-  system.setExag(exag);
+  system.setExaggeration(exag);
   system.update(camera);
   assert.equal(sprite.position.z, 100 * 2.5 + 75);
 });

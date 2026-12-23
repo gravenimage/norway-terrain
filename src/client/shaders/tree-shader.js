@@ -1,5 +1,5 @@
 /**
- * @file Shader string templates for close tree meshes and distant billboards with fogged alpha fades.
+ * @file Shader string templates for instanced tree meshes with fogged alpha fades.
  */
 
 import { roadMaskUniformsGLSL, roadMaskFunctionGLSL } from './road-mask-glsl.js';
@@ -78,78 +78,5 @@ void main(){
   ${fogBlendGLSL}
   ${distanceFadeAlphaGLSL}
   if (alpha < 0.01) discard;
-  gl_FragColor = vec4(col, alpha);
-}`;
-
-/**
- * Vertex shader for distant tree billboards that rotate around Z to face the camera while staying upright.
- * Expects aQuad, iPos, iSize, iCanopyA, iCanopyB attributes plus uExag and uExtraLift uniforms.
- */
-export const billboardVertexShader = String.raw`
-#include <common>
-#include <logdepthbuf_pars_vertex>
-attribute vec2 aQuad;
-attribute vec3 iPos;
-attribute vec2 iSize;
-attribute vec3 iCanopyA;
-attribute vec3 iCanopyB;
-uniform float uExag;
-uniform float uExtraLift;
-varying vec3 vColor;
-varying vec3 vWorld;
-varying vec2 vQuad;
-void main(){
-  // Tree base in world space (Z-up)
-  vec3 base = vec3(iPos.x, iPos.y, iPos.z * uExag + uExtraLift);
-  // Camera-facing horizontal right vector (rotation about Z only -> trees stay vertical)
-  vec3 toCam = cameraPosition - base;
-  toCam.z = 0.0;
-  vec3 right = vec3(-1.0, 0.0, 0.0);
-  float L = length(toCam);
-  if (L > 1e-3) {
-    vec3 fwd = toCam / L;
-    right = normalize(vec3(-fwd.y, fwd.x, 0.0)); // perpendicular to fwd, in horizontal plane
-  }
-  // Width tapers from full at base to 0.30 at top -> conical silhouette
-  float w = iSize.x * 1.30 * (1.0 - aQuad.y * 0.70);
-  float h = iSize.y * 1.05;
-  vec3 world = base + right * aQuad.x * w + vec3(0.0, 0.0, aQuad.y * h);
-  vColor = mix(iCanopyA, iCanopyB, aQuad.y);
-  vWorld = world;
-  vQuad = aQuad;
-  gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
-  #include <logdepthbuf_vertex>
-}`;
-
-/**
- * Fragment shader for tree billboards that applies a soft conical alpha mask, top lighting, fog, and distance fade.
- * Expects uSun, uFogColor, uFogNear/uFogFar, and uFadeNear/uFadeFar uniforms for consistent impostor blending.
- */
-export const billboardFragmentShader = String.raw`
-precision highp float;
-#include <common>
-#include <logdepthbuf_pars_fragment>
-varying vec3 vColor;
-varying vec3 vWorld;
-varying vec2 vQuad;
-${fogFadeUniformsGLSL}
-${roadMaskUniformsGLSL}
-${roadMaskFunctionGLSL}
-void main(){
-  #include <logdepthbuf_fragment>
-  if (roadFootprintHalfWidth(vWorld.xy, 0.5) >= 0.0) discard;
-  // soft conical alpha mask: opaque in centre, fading at outer edge
-  float u = abs(vQuad.x);
-  float taper = 1.0 - vQuad.y * 0.80; // matches geometry taper
-  float r = u / max(0.05, taper);
-  float mask = 1.0 - smoothstep(0.78, 1.0, r);
-  if (mask < 0.05) discard;
-  // simple top-lit shading
-  float light = 0.55 + 0.55 * vQuad.y;
-  vec3 col = vColor * light;
-  float dist = length(vWorld - cameraPosition);
-  ${fogBlendGLSL}
-  float alpha = mask * (1.0 - smoothstep(uFadeNear, uFadeFar, dist));
-  if (alpha < 0.02) discard;
   gl_FragColor = vec4(col, alpha);
 }`;

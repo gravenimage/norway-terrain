@@ -1,25 +1,9 @@
-/**
- * @file Pure FPR1 parser + even-odd point-in-polygon "blocked" query for the
- * footprints.bin placement asset (see docs/plans/2026-07-04-tin-wireframe/
- * 00-overview.md "Binary format: FPR1"). No THREE import — importable under
- * plain `node --test`, matching tin-parse.js's convention. Buildings and trees
- * (tin-buildings.js, tin-trees.js) call blockedAt() at load/cell-build time to
- * drop instances whose centre falls inside a road/water polygon; this module
- * owns only the parse + point-in-polygon math, no fetch/THREE side effects.
- */
+import { assertMagic } from '../client/core/binary.js';
 
+// Exclude buildings and trees inside the road and water polygons in footprints.bin.
 const MAGIC = 'FPR1';
 // magic(4) + version(4) + nCells(4) + centerX(8) + centerY(8) + cellSize(4)
 const HEADER_SIZE = 32;
-
-/** Minimal ASCII magic check without any THREE/DOM dependency. */
-function checkMagic(view) {
-  let actual = '';
-  for (let i = 0; i < 4; i += 1) actual += String.fromCharCode(view.getUint8(i));
-  if (actual !== MAGIC) {
-    throw new Error(`tin-footprints: expected magic ${MAGIC}, got ${actual}`);
-  }
-}
 
 /**
  * Parses an FPR1 ArrayBuffer into `{ version, centerX, centerY, cellSize, cells }`,
@@ -37,7 +21,7 @@ export function parseFootprints(arrayBuffer) {
     throw new Error(`tin-footprints: buffer too short for header (${arrayBuffer.byteLength} bytes, need ${HEADER_SIZE})`);
   }
   const view = new DataView(arrayBuffer);
-  checkMagic(view);
+  assertMagic(view, MAGIC);
   const version = view.getUint32(4, true);
   const nCells = view.getUint32(8, true);
   const centerX = view.getFloat64(12, true);
@@ -101,8 +85,7 @@ function pointInRing(x, y, pts) {
 
 /**
  * Tests whether centred world point (x, y) falls inside any placement-blocking
- * polygon of its own cell (plain even-odd point-in-polygon, per
- * 00-overview.md's "Placement rule for future consumers"). Polygons that span
+ * polygon of its own cell (even-odd rule). Polygons that span
  * multiple cells are pre-clipped per-cell by the offline builder, so only the
  * point's own cell needs to be checked (no cross-cell leakage).
  */

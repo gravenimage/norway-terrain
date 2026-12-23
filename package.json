@@ -3,15 +3,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:client": "node --test --test-concurrency=1 tests-js/stream.test.mjs tests-js/forest-stream.test.mjs tests-js/client-contracts.test.mjs tests-js/roadtrip.test.mjs tests-js/road-surface.test.mjs tests-js/labels.test.mjs tests-js/tile-cache.test.mjs tests-js/app-state.test.mjs tests-js/binary-loader.test.mjs tests-js/lod-fade.test.mjs tests-js/yield.test.mjs tests-js/progress.test.mjs tests-js/placement-obstacles.test.mjs tests-js/forest-generate.test.mjs",
+    "test:client": "node --test --test-concurrency=1 tests-js/app-state.test.mjs tests-js/client-contracts.test.mjs tests-js/forest-generate.test.mjs tests-js/forest-stream.test.mjs tests-js/labels.test.mjs tests-js/lod-fade.test.mjs tests-js/placement-obstacles.test.mjs tests-js/progress.test.mjs tests-js/road-surface.test.mjs tests-js/roadtrip.test.mjs tests-js/stream.test.mjs tests-js/tile-cache.test.mjs tests-js/tin-footprints.test.mjs tests-js/tin-lod.test.mjs tests-js/tin-material-contracts.test.mjs tests-js/tin-parse.test.mjs tests-js/tin-roadgrid.test.mjs tests-js/tin-source-cache.test.mjs tests-js/yield.test.mjs",
     "test:roads": "node tests-js/road-audit.mjs && node tests-js/road-seams.mjs",
     "test:lakes": "node tests-js/road-audit.mjs --water && node tests-js/road-seams.mjs --water && node --test tests-js/lake-render.test.mjs",
     "test:viewer": "node --test --test-concurrency=1 tests-js/viewer-smoke.test.mjs",
     "test:stream:browser": "node --test tests-js/viewer-stream.test.mjs",
     "test:viewer:visual": "playwright test tests-js/viewer-visual.test.mjs",
     "test:tin": "node --test tests-js/tin-smoke.test.mjs",
-    "test:python": "uv run --with pytest --with numpy --with rasterio --with pyproj --with requests --with shapely --with scipy --with triangle --with mapbox-earcut pytest -q",
-    "test": "npm run test:client && npm run test:viewer && npm run test:python"
+    "test:python": "uv run --with pytest --with numpy --with rasterio --with pyproj --with requests --with shapely --with scipy --with triangle python -m pytest -q",
+    "test": "npm run test:client && npm run test:python -- -m \"not subset\"",
+    "test:integration": "npm run test:client && npm run test:viewer && npm run test:python"
   },
   "devDependencies": {
     "@playwright/test": "^1.53.0",

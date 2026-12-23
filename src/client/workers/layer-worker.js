@@ -1,4 +1,4 @@
-import { prepareRoads } from '../overlays/roads.js';
+import { prepareRoads } from '../core/road-grid.js';
 import { prepareBuildings } from '../features/buildings.js';
 
 function buffers(value, out) {

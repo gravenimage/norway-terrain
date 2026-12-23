@@ -1,8 +1,5 @@
 /**
- * @file Pure expansion of a parsed TIN1 tile into non-indexed corner arrays. No THREE
- * import — this module must be importable under plain `node --test`. Non-indexed on
- * purpose (see docs/plans/2026-07-04-tin-wireframe/04-client-viewer.md D2): barycentric
- * wireframe and per-triangle flat materials/normals need unshared corners.
+ * @file Expand TIN1 tiles. Barycentric wireframes need unshared corners.
  */
 
 // Barycentric coordinates for the 3 corners of every triangle, in winding order.

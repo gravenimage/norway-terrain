@@ -1,15 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { startViewerServer } from './helpers/viewer-server.mjs';
-import { openViewer, unexpectedConsoleMessages, VIEWER_PRESETS, applyPreset } from './helpers/viewer-page.mjs';
+import { openTestPage, loadViewer, VIEWER_PRESETS, applyPreset } from './helpers/viewer-page.mjs';
 
 test('viewer loads, renders terrain, and exposes expected UI controls', async (t) => {
-  const server = await startViewerServer();
-  t.after(() => server.stop());
-
-  const { browser, page, consoleMessages } = await openViewer(server.viewerUrl);
-  t.after(() => browser.close());
-
+  const { page, viewerUrl, errors } = await openTestPage(t);
+  await loadViewer(page, viewerUrl);
   await applyPreset(page, VIEWER_PRESETS.overview);
 
   const state = await page.evaluate(() => ({
@@ -25,6 +20,8 @@ test('viewer loads, renders terrain, and exposes expected UI controls', async (t
       'showTowns',
       'showBld',
       'showTrees',
+      'showLabels',
+      'showTileEdges',
       'drape',
       'bldRange',
       'canopyRange',
@@ -48,15 +45,12 @@ test('viewer loads, renders terrain, and exposes expected UI controls', async (t
     [],
     'all expected controls should exist',
   );
-  assert.deepEqual(unexpectedConsoleMessages(consoleMessages), [], 'viewer should not emit unexpected console errors');
+  assert.deepEqual(errors, [], 'viewer should not emit unexpected console errors');
 });
 
-test('core UI controls mutate the same visible state used by the monolith', async (t) => {
-  const server = await startViewerServer({ port: 8785 });
-  t.after(() => server.stop());
-
-  const { browser, page, consoleMessages } = await openViewer(server.viewerUrl);
-  t.after(() => browser.close());
+test('core UI controls update layer visibility and display values', async (t) => {
+  const { page, viewerUrl, errors } = await openTestPage(t, { port: 8785 });
+  await loadViewer(page, viewerUrl);
 
   await page.locator('#exag').evaluate((input) => {
     input.value = '2.0';
@@ -69,14 +63,13 @@ test('core UI controls mutate the same visible state used by the monolith', asyn
     if (geologyPanel instanceof HTMLDetailsElement) {
       geologyPanel.open = true;
     }
-    const contourPanel = document.getElementById('contour-panel');
-    if (contourPanel instanceof HTMLDetailsElement) {
-      contourPanel.open = true;
-    }
   });
   await page.locator('#cb-faults').check();
   await page.locator('#showBld').uncheck();
   await page.locator('#showTrees').uncheck();
+  const help = await page.locator('#help').boundingBox();
+  const trip = await page.locator('#roadtrip-panel').boundingBox();
+  assert.ok(help.y + help.height <= trip.y, 'Road Trip must leave the controls accessible');
   await page.locator('#cb-contours').check();
   await page.locator('#cb-bedrock').check();
   await page.locator('#cb-quat').check();
@@ -108,5 +101,5 @@ test('core UI controls mutate the same visible state used by the monolith', asyn
   assert.equal(state.treesChecked, false);
   assert.equal(state.contoursChecked, true);
   assert.deepEqual(state.geologyUi, { bedrock: true, quat: true, blend: '0.35' });
-  assert.deepEqual(unexpectedConsoleMessages(consoleMessages), [], 'UI interactions should not emit unexpected console errors');
+  assert.deepEqual(errors, [], 'UI interactions should not emit unexpected console errors');
 });

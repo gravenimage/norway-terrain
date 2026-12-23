@@ -1,25 +1,9 @@
 """TIN tile builder: turns the DEM + OSM roads + OSM water into `tin/{z}/{x}/{y}.bin`
 (TIN1) tiles, `tin/meta.json`, and `footprints.bin` (FPR1).
 
-Read docs/plans/2026-07-04-tin-wireframe/00-overview.md and 03-tin-builder.md first;
-this module implements Package C exactly against those specs. Roads get a flat
-corridor by giving every corridor-interior vertex the same longitudinal profile z;
-lakes get a level shoreline; rivers/streams get a carved, monotone-downstream water
-surface. Every triangle carries a material id; every road/water polygon is also
-emitted (full detail) into footprints.bin for future placement rejection.
-
-CLI:
-    uv run --with numpy --with rasterio --with shapely --with scipy --with triangle \
-        --with pyproj python tin_build.py [--subset byrkjedal] [--levels 5 6] [--procs 1]
-
-(``--with pyproj`` is required in addition to the package-03 doc's canonical
-invocation: bridge/tunnel flags are recovered by re-projecting osm_raw.json's
-lat/lon way endpoints into the same centred EPSG:25833 frame as osm.bin so they
-can be matched to reassembled OSM2 polylines -- see `load_bridge_tunnel_flags`.)
-
-Only one function imports `triangle` (`cdt()`) -- see 00-overview.md's licence note
-on Shewchuk's Triangle; swapping to PythonCDT means reimplementing only that
-function.
+Roads follow longitudinal profiles. Lakes share level shorelines and streams
+follow carved channels. Placement footprints are built for the selected area.
+See README.md for build commands. cdt() isolates the Triangle dependency.
 """
 from __future__ import annotations
 
@@ -46,7 +30,7 @@ import tin_geom
 ROOT = Path(__file__).parent
 
 # ---------------------------------------------------------------------------
-# Fixed constants (00-overview.md) -- do not invent different numbers.
+# Spatial constants shared with road_tiles.py.
 # ---------------------------------------------------------------------------
 
 CENTER_X = 25000.0
@@ -183,7 +167,7 @@ def _scoped_difference(poly, tree, geoms):
 
 FPR_CELL_SIZE = 4000.0
 
-# Per-level feature filtering (03-tin-builder.md C1). water_simplify is a
+# Per-level feature filtering. water_simplify is a
 # Douglas-Peucker tolerance (m) applied to lake/river POLYGON BOUNDARIES per
 # level -- the C1 table originally only filtered lakes by area, so a 32.5 km
 # z3 tile in lake country inherited full-detail OSM shorelines for hundreds
@@ -248,7 +232,7 @@ def tiles_for_bbox(z: int, bbox_abs: tuple[float, float, float, float]):
 
 
 # ---------------------------------------------------------------------------
-# Border lattice (crack prevention, 00-overview.md "Tile border lattice")
+# Shared border lattice for adjacent tiles
 # ---------------------------------------------------------------------------
 
 def _border_grid(z: int, x: int, y: int) -> dict[tuple[int, int], tuple[float, float]]:
@@ -442,7 +426,7 @@ def load_bridge_tunnel_flags(osm_raw_path) -> tuple[np.ndarray, list[tuple[bool,
 
     OSM2 carries no tags, so bridge/tunnel status is recovered by matching
     reassembled OSM2 way endpoints back to these projected raw endpoints
-    within 0.5 m (see 03-tin-builder.md C0.2). Returns (endpoint_xy (2W,2),
+    within 0.5 m. Returns (endpoint_xy (2W,2),
     way_id_per_endpoint (2W,) mapping into `flags`).
     """
     from pyproj import Transformer
@@ -504,7 +488,7 @@ class BridgeTunnelMatcher:
 
 
 # ---------------------------------------------------------------------------
-# TIN1 read/write (00-overview.md "Binary format: TIN1")
+# TIN1 read/write
 # ---------------------------------------------------------------------------
 
 _TIN1_HEADER_FMT = "<4sIIIIddfffIII"
@@ -561,7 +545,7 @@ def read_tin1(data: bytes) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# FPR1 read/write (00-overview.md "Binary format: FPR1")
+# FPR1 read/write
 # ---------------------------------------------------------------------------
 
 def write_fpr1(cells: dict[tuple[int, int], list[dict]]) -> bytes:
@@ -640,7 +624,7 @@ def _densify(pts: np.ndarray, max_len: float) -> np.ndarray:
 
 def _drop_near_constraints(terrain_pts: np.ndarray, constraints: dict, feature_polys: list,
                             min_dist: float = 1.0) -> np.ndarray:
-    """03-tin-builder.md C2d: interior terrain points within `min_dist` of any
+    """Interior terrain points within `min_dist` of any
     constraint segment, or inside any feature polygon, are dropped (features
     supply their own interior points -- road stations, lake/river grids)."""
     if len(terrain_pts) == 0:
@@ -759,8 +743,7 @@ def _polys_of(geom):
 
 
 def build_dem_sampler(tif_path):
-    """Vectorized bilinear DEM sampler over CENTRED coords (mirrors
-    water_polys.py:74-86). Clamps to raster bounds; nodata/negative -> 0.0."""
+    """Sample the DEM in centred coordinates. Clamp to bounds and return zero for nodata."""
     ds = rasterio.open(tif_path)
     band = ds.read(1).astype(np.float32)
     dem_h, dem_w = band.shape
@@ -1207,7 +1190,7 @@ _MATERIAL_ID = {"stream_water": MAT_WATER_STREAM, "river_water": MAT_WATER_RIVER
 
 def classify_materials_bulk(lctx: LevelContext, cxs: np.ndarray, cys: np.ndarray) -> np.ndarray:
     """Material id per (centroid) point via one bulk STRtree containment query.
-    Priority (00-overview.md): corridor (lowest cls wins) > stream > river >
+    Priority: corridor (lowest cls wins) > stream > river >
     lake > road bank > water bank > terrain."""
     n = len(cxs)
     mats = np.full(n, MAT_TERRAIN, dtype=np.uint8)
@@ -1659,7 +1642,7 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
         z_final[m_zh] = zhint_arr[m_zh]
 
     # shore clamp: plain terrain verts within 15 m outside a lake -> z >= level+0.1
-    # (border verts are EXCLUDED per 00-overview.md: they must keep pure DEM z so
+    # Keep original DEM heights on border vertices so
     # neighbouring tiles agree bit-for-bit; a small shore seam is accepted there.)
     if lake_defs:
         terrain_mask = prov_arr == "terrain"
@@ -1856,8 +1839,7 @@ def build_tile(z: int, x: int, y: int, lctx: LevelContext, dem_sampler,
 
 
 def cdt(pts: np.ndarray, segs: np.ndarray, *, tile_id=None):
-    """The only place `triangle` is imported -- 00-overview.md's licence swap
-    point (see module docstring). Asserts Triangle inserted zero Steiner
+    """Triangulate pre-noded constraints. Assert Triangle inserted zero Steiner
     points given pre-noded input (option string 'p' only)."""
     import triangle as _triangle
 

@@ -91,23 +91,24 @@ function makeGroup() {
 
 test('entry-count eviction detaches the stale mesh and disposes its geometry', async () => {
   const createTinSource = await loadCreateTinSource();
+  const group = makeGroup();
   const source = createTinSource({
-    metaUrl: 'meta.json', cacheCapacity: 1, cacheByteBudget: Infinity,
+    group, metaUrl: 'meta.json', cacheCapacity: 1, cacheByteBudget: Infinity,
     fetchImpl: makeFetch(),
   });
   await source.metaReady;
 
   await source.request(0, 0, 0);
   const first = source.getMesh(0, 0, 0);
-  const group = makeGroup();
-  group.add(first);
+  await source.request(0, 0, 0);
+  assert.deepEqual(group.children, [first]);
 
   await source.request(1, 0, 0);
 
   assert.equal(source.isCached(0, 0, 0), false);
   assert.equal(first.parent, null);
   assert.equal(first.geometry.disposed, true);
-  assert.deepEqual(group.children, []);
+  assert.deepEqual(group.children, [source.getMesh(1, 0, 0)]);
   assert.equal(source.cacheSize, 1);
   assert.equal(source.cacheBytes, 120);
 });

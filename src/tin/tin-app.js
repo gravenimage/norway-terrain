@@ -1,14 +1,4 @@
-/**
- * @file Bootstraps the TIN wireframe viewer page (`tin.html`): renderer/camera/
- * controls, the missing-tiles friendly overlay, tile source + material + LOD
- * controller wiring, UI control bindings, HUD updates, and the render loop.
- * Mirrors src/client/init.js's bootstrap style (single async entry point wrapped
- * in a try/catch that surfaces fatal errors as a fixed overlay instead of a blank
- * page) but trimmed to this package's scope — see
- * docs/plans/2026-07-04-tin-wireframe/04-client-viewer.md (D6). Read-only reuse
- * of two `src/client/` modules (frustum-culler.js, core/constants.js) per that
- * doc's ground rules; nothing under src/client/ is modified.
- */
+/** @file Experimental TIN viewer bootstrap, controls and render loop. */
 
 import { createFrustumCuller } from '../client/rendering/frustum-culler.js';
 import { ELEV_MAX, DEFAULT_BUILDING_RANGE_KM } from '../client/core/constants.js';
@@ -20,15 +10,10 @@ import { createTinTrees } from './tin-trees.js';
 import { createTinSource } from './tin-source.js';
 import { createTinLodController } from './tin-lod.js';
 
-// Tree lazy-instancing range defaults (06-shaded-viewer.md "Trees"): no
-// core/constants.js entry exists for this TIN-only control, so it is local
-// here, matching this file's existing SUBSET_*/EXACT_COMMANDS convention.
 const DEFAULT_TREE_RANGE_KM = 8;
 
 // Byrkjedal dev-subset bbox centre in centred EPSG:25833 coords (matches
 // tin_build.py --subset byrkjedal's printed "subset bbox (centred)" midpoint).
-// Hardcoded per 04-client-viewer.md D6 ("hardcode a sensible position ... refine
-// by eye") — there is no meta-driven subset bbox to read this from at runtime.
 const SUBSET_CENTER_X = -38760;
 const SUBSET_CENTER_Y = -17796;
 const SUBSET_ALT = 4000;
@@ -36,22 +21,10 @@ const SUBSET_SOUTH_OFFSET = 4000; // camera sits this far south of target, looki
 
 const EXACT_COMMANDS = [
   'uv run --with numpy --with shapely --with pyproj --with requests python water_fetch.py',
-  'uv run --with numpy --with rasterio --with shapely --with scipy --with triangle python tin_build.py --subset byrkjedal --levels 5 6',
+  'uv run --with numpy --with rasterio --with "shapely>=2.1" --with scipy --with triangle --with pyproj python tin_build.py --subset byrkjedal --levels 5 6 --procs 1',
 ].join('\n');
 
-// ---------------------------------------------------------------------------
-// USER-REPORTED ISSUE #3 ("no loading feedback"): a small, non-modal corner
-// panel tracking the handful of large assets tin.html fetches on startup
-// (tin/meta.json, terrain tiles, osm.bin, buildings.bin, forest.bin,
-// footprints.bin), with byte-level percentage for the big binaries via
-// streaming fetch (response.body reader + Content-Length) and a stage-text
-// slot for post-download parse steps. Every tin-* loader module already
-// accepts an injectable `fetchImpl` option (see tin-roadgrid.js/tin-
-// footprints.js/tin-buildings.js/tin-trees.js), so progress tracking is
-// wired in here by swapping in a tracking fetchImpl per asset rather than
-// touching any of those modules.
-// ---------------------------------------------------------------------------
-
+// Track download and parse progress without blocking camera controls.
 const LOADING_ITEMS = [
   ['meta', 'tin/meta.json'],
   ['tiles', 'terrain tiles'],
@@ -342,7 +315,7 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   // MapControls' drag/zoom deltas. `controls`/`camera` are exposed too so QA
   // scripts can measure pan/zoom behaviour (e.g. controls.target movement per
   // drag) without re-deriving MapControls' internals. `loading` is the live
-  // state object for USER-REPORTED ISSUE #3's loading overlay. Not part of any
+  // state for the loading overlay. This handle is outside the
   // public API — do not depend on it from production code paths.
   window.__tin = {
     stats: { drawn: 0, verts: 0, cacheSize: 0, fps: 0 },
@@ -363,8 +336,7 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
 
-  // TIN tiles are generated on demand by tin_build.py and are never committed
-  // (see 00-overview.md). Probe tin/meta.json explicitly before wiring any tile
+  // Probe the locally generated tin/meta.json before wiring any tile
   // fetching so a missing build shows a friendly overlay with the exact build
   // commands rather than surfacing as a console error or a silently empty page.
   loading.setItem('meta', { status: 'loading' });
@@ -400,13 +372,7 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   const terrainMaterials = [material, realisticMaterial];
   const culler = createFrustumCuller(THREE);
 
-  // Shaded mode (mats 1-5) needs the same road grid/refs/cls lookup textures the old
-  // raster viewer builds from osm.bin, for lane-marking lateral position — see
-  // tin-roadgrid.js and 06-shaded-viewer.md (F1). Loading is async and best-effort:
-  // the uniform bundle starts as 1x1 dummy textures with uRoadReady=0 (plain asphalt,
-  // no markings) and the same objects are mutated in place once osm.bin parses, so
-  // merging them into material.uniforms now (by reference) is enough to pick up the
-  // live update with no further wiring.
+  // Share placeholder uniforms so markings can load after the first frame.
   const tinRoadGrid = createTinRoadGrid({ THREE, fetchImpl: loading.trackedFetch('osm') });
   for (const terrainMaterial of terrainMaterials) {
     Object.assign(terrainMaterial.uniforms, tinRoadGrid.uniforms);
@@ -415,19 +381,8 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     .then(() => loading.setItem('osm', { status: 'done' }))
     .catch((e) => { loading.setItem('osm', { status: 'error' }); console.warn('[tin] road grid failed to load', e); });
 
-  // Buildings + trees (06-shaded-viewer.md F2). footprints.bin (FPR1) gates both:
-  // buildings drop any instance whose centre falls in a road/water polygon at
-  // load time, trees drop seeds the same way at per-cell build time. Both
-  // loaders await tinFootprints.ready themselves, so construction order here
-  // only matters for readability, not correctness.
-  // The systems are constructed eagerly (the render loop culls them every
-  // frame), but their heavy fetch+parse is DEFERRED to browser idle time so the
-  // terrain comes up and stays interactive first. On modest hardware the trio —
-  // footprints.bin (~88 MB), forest.bin (~99 MB parsed into ~4.1M seeds), and
-  // buildings.bin (~13 MB) — otherwise runs big synchronous parses that compete
-  // with the initial tile load and stall startup. Deferring doesn't reduce the
-  // total work, but it lets the map be usable seconds sooner; trees/buildings
-  // then stream in shortly after.
+  // Construct both systems for culling now. Defer the large scenery downloads
+  // until idle. Buildings and trees both await the placement exclusions.
   const tinBuildings = createTinBuildings({ THREE, scene, elevationMax: ELEV_MAX, fetchImpl: loading.trackedFetch('buildings') });
   const tinTrees = createTinTrees({ THREE, scene, roadUniforms: tinRoadGrid.uniforms, elevationMax: ELEV_MAX, fetchImpl: loading.trackedFetch('forest') });
   function startHeavyAssets() {
@@ -470,22 +425,11 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   // Shaded/realistic modes do not need per-corner barycentrics or baked flat normals.
   // Start with the indexed-by-material surface representation; wire/fill modes can
   // switch cached tiles back to the exact expanded representation on demand.
-  const tinSource = createTinSource({ material, geometryMode: 'surface', metaData: probedMeta });
-  const meta = await tinSource.metaReady;
-
-  // Work around a gap in tin-source.js: createTinSource builds THREE.Mesh
-  // objects but never adds them to a scene graph (no `scene`/group param on its
-  // signature), so nothing would ever render without this. Rather than modify
-  // tin-source.js (out of scope for D3/D4 per 04-client-viewer.md's ground
-  // rules), wrap `request` here to add each newly built mesh to a local group
-  // exactly once, the first time its fetch resolves. This is reported as a
-  // deviation; a follow-up should fold scene-adding into tin-source.js itself
-  // (or hand it a group directly) so this wrapper can be removed. The source now
-  // detaches meshes through removeFromParent() when evicting them, so this group
-  // no longer accumulates stale scene nodes during exploration.
   const tinGroup = new THREE.Group();
   scene.add(tinGroup);
-  const addedMeshes = new WeakSet();
+  const tinSource = createTinSource({ material, group: tinGroup, geometryMode: 'surface', metaData: probedMeta });
+  const meta = await tinSource.metaReady;
+
   let realisticCompileScheduled = false;
   function scheduleRealisticCompile() {
     if (realisticCompileScheduled || typeof renderer.compileAsync !== 'function') return;
@@ -510,26 +454,6 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
       else setTimeout(compileWhenIdle, 0);
     }, 250);
   }
-  function requestAndTrack(z, x, y) {
-    tinSource.request(z, x, y).then(() => {
-      const mesh = tinSource.getMesh(z, x, y);
-      if (mesh && !addedMeshes.has(mesh)) {
-        addedMeshes.add(mesh);
-        tinGroup.add(mesh);
-      }
-    });
-  }
-  const lodSource = {
-    has: (z, x, y) => tinSource.has(z, x, y),
-    isCached: (z, x, y) => tinSource.isCached(z, x, y),
-    getMesh: (z, x, y) => tinSource.getMesh(z, x, y),
-    request: requestAndTrack,
-    evict: () => tinSource.evict(),
-    get cacheSize() { return tinSource.cacheSize; },
-    get cacheBytes() { return tinSource.cacheBytes; },
-    get cacheByteBudget() { return tinSource.cacheByteBudget; },
-  };
-
   // ---------- UI state ----------
   let exag = 1.4;
   let ssePx = 3;
@@ -623,7 +547,7 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     camera,
     renderer,
     frustum: culler.frustum,
-    source: lodSource,
+    source: tinSource,
     getExag: () => exag,
     getSsePx: () => ssePx,
     getMaxZ: () => maxZ,
@@ -643,7 +567,7 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
   let fpsAccum = 0;
   let fps = 0;
 
-  // USER-REPORTED ISSUE #1 ("pan sensitivity"): standard map-app feel wants pan distance
+  // Scale pan distance
   // roughly proportional to altitude above ground, so a full-screen drag covers about the
   // same *fraction* of the visible ground at any height instead of MapControls' default
   // fixed panSpeed feeling twitchy up close and sluggish from way up. Altitude is estimated
@@ -658,7 +582,7 @@ async function _initializeTinViewerImpl({ THREE, MapControls }) {
     controls.panSpeed = Math.min(5.0, Math.max(0.2, altitude / 1000));
   }
 
-  // USER-REPORTED ISSUE #4 ("fog too strong"): a fixed 60 km fog-far made it impossible to
+  // A fixed 60 km fog limit made it impossible to
   // zoom out and see the whole region (Rogaland is ~200 km across) — anything past 60 km
   // vanished into the fog colour. Recomputed every frame from camera-to-target distance so
   // zooming out pushes the fog wall back with it (floored at 45 km so low-altitude fog still

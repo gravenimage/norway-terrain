@@ -91,7 +91,7 @@ export function cssViewportHeight(renderer) {
 }
 
 // Reference denominator for the SSE threshold — matches BORDER_STEP(z) = tileSize(z)/64,
-// the same fixed granularity used for the tile's border lattice (00-overview.md).
+// the same fixed granularity used for the tile's border lattice.
 const REF_DENOM = 64;
 
 // ---------------------------------------------------------------------------
@@ -102,8 +102,7 @@ const REF_DENOM = 64;
  * Computes the desired tile cover for one frame: a node refines (recurses into its 4
  * children) while `projectedSizePx / 64 > ssePx` and `z < maxZ`, but ONLY if every one
  * of its 4 children is present in the availability index — if any child is absent, the
- * parent stays desired instead (per 00-overview.md D5: "a desired tile always exists in
- * the index by construction ... if a child is absent, the parent stays desired"). This
+ * parent stays desired instead. This
  * guarantees refinement never opens a hole for a missing child quadrant.
  */
 export function computeDesiredSet({ maxZ, hasTileFn, tileBoundsFn, inFrustumFn, projectedSizePxFn, ssePx, seeds = [[0, 0, 0]] }) {

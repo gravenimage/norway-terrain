@@ -3,8 +3,7 @@
  * eviction ordering, projected screen size, desired-set quadtree traversal, cached-
  * ancestor candidate substitution, and dedupe-cover selection. None of these import
  * THREE, so a fake index/camera/cache (plain objects and callbacks) stands in for the
- * real tile source and camera, per docs/plans/2026-07-04-tin-wireframe/04-client-viewer.md
- * (D5) and src/client/core/* testability conventions.
+ * real tile source and camera.
  */
 
 import { test } from 'node:test';

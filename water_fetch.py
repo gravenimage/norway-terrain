@@ -25,7 +25,7 @@ BBOX_WGS = (58.0, 4.0, 60.5, 7.5)
 CENTER_X = 25000.0
 CENTER_Y = 6570000.0
 
-# DEM bbox in centred coordinates (see 00-overview.md)
+# DEM bbox in centred coordinates
 DEM_BBOX_X = (-75000.0, 75000.0)
 DEM_BBOX_Y = (-130000.0, 130000.0)
 

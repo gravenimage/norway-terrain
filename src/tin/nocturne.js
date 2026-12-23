@@ -51,32 +51,14 @@ export async function initializeNocturne({ THREE, MapControls, EffectComposer, R
   scene.add(sky);
 
   const culler = createFrustumCuller(THREE);
-  const tinSource = createTinSource({ material });
+  const tinSource = createTinSource({ material, group: scene });
   const meta = await tinSource.metaReady;
-
-  const tinGroup = new THREE.Group();
-  scene.add(tinGroup);
-  const added = new WeakSet();
-  function requestAndTrack(z, x, y) {
-    tinSource.request(z, x, y).then(() => {
-      const mesh = tinSource.getMesh(z, x, y);
-      if (mesh && !added.has(mesh)) { added.add(mesh); tinGroup.add(mesh); }
-    });
-  }
-  const lodSource = {
-    has: (z, x, y) => tinSource.has(z, x, y),
-    isCached: (z, x, y) => tinSource.isCached(z, x, y),
-    getMesh: (z, x, y) => tinSource.getMesh(z, x, y),
-    request: requestAndTrack,
-    evict: () => tinSource.evict(),
-    get cacheSize() { return tinSource.cacheSize; },
-  };
 
   let exag = 1.6;
   let ssePx = 3;
   const tinLod = createTinLodController({
     THREE, meta, centerX: tinSource.centerX, centerY: tinSource.centerY,
-    camera, renderer, frustum: culler.frustum, source: lodSource,
+    camera, renderer, frustum: culler.frustum, source: tinSource,
     getExag: () => exag, getSsePx: () => ssePx, getMaxZ: () => meta.maxZ, elevMax: ELEV_MAX,
   });
 

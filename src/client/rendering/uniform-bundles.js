@@ -97,3 +97,24 @@ export function createSharedContourUniforms(THREE) {
     uContourOpacity:   { value: 0.75 },
   };
 }
+
+/** Update the existing uniform objects so all materials see the new grid. */
+export function installRoadGrid(THREE, uniforms, data) {
+  const {gridW, gridH, refsTexW, refsTexH, xMinC, yMinC, cell} = data;
+  function texture(array, width, height, format, type) {
+    const tex = new THREE.DataTexture(array, width, height, format, type);
+    tex.minFilter = tex.magFilter = THREE.NearestFilter;
+    tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.needsUpdate = true;
+    return tex;
+  }
+  uniforms.uRoadGrid.value = texture(data.gridData, gridW, gridH, THREE.RGFormat, THREE.FloatType);
+  uniforms.uRoadRefs.value = texture(data.refsData, refsTexW, refsTexH, THREE.RGBAFormat, THREE.FloatType);
+  uniforms.uRoadCls.value = texture(data.clsData, refsTexW, refsTexH, THREE.RedFormat, THREE.UnsignedByteType);
+  uniforms.uRoadOrigin.value.set(xMinC, yMinC);
+  uniforms.uRoadCell.value = cell;
+  uniforms.uRoadGridDims.value.set(gridW, gridH);
+  uniforms.uRoadRefsDims.value.set(refsTexW, refsTexH);
+  uniforms.uRoadReady.value = 1;
+  if (data.maxCellCount > 128) console.warn('Road grid truncated to 128 segments per cell for rendering');
+}

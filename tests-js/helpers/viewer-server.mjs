@@ -7,7 +7,7 @@ const DEFAULT_TIMEOUT_MS = 45000;
 export async function startViewerServer({ port = 8765, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const child = spawn('uv', ['run', 'serve.py', '--no-browser', '--port', String(port)], {
     cwd: process.cwd(),
-    shell: process.platform === 'win32',
+    windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -16,7 +16,8 @@ export async function startViewerServer({ port = 8765, timeoutMs = DEFAULT_TIMEO
   let settled = false;
 
   const cleanup = () => {
-    if (process.platform === 'win32' && child.pid) {
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+    if (process.platform === 'win32') {
       killWindowsProcessTree(child.pid);
       return;
     }
@@ -36,9 +37,10 @@ export async function startViewerServer({ port = 8765, timeoutMs = DEFAULT_TIMEO
     }, timeoutMs);
 
     child.stdout.on('data', (chunk) => {
+      if (settled) return;
       stdout += chunk.toString();
       const match = stdout.match(/viewer:\s+(http:\/\/localhost:\d+\/viewer\.html)/);
-      if (match && !settled) {
+      if (match) {
         settled = true;
         clearTimeout(timer);
         resolve(match[1]);
@@ -46,7 +48,7 @@ export async function startViewerServer({ port = 8765, timeoutMs = DEFAULT_TIMEO
     });
 
     child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString();
+      if (!settled) stderr += chunk.toString();
     });
 
     child.on('error', (error) => {
@@ -70,15 +72,11 @@ export async function startViewerServer({ port = 8765, timeoutMs = DEFAULT_TIMEO
 
   return {
     viewerUrl,
-    child,
-    stdout: () => stdout,
-    stderr: () => stderr,
     async stop() {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const exited = once(child, 'exit', { signal: AbortSignal.timeout(5000) });
       cleanup();
-      await Promise.race([
-        once(child, 'exit'),
-        new Promise((resolve) => setTimeout(resolve, 5000)),
-      ]);
+      await exited;
     },
   };
 }
@@ -87,5 +85,5 @@ function killWindowsProcessTree(pid) {
   // taskkill performs the same descendant-tree cleanup without a Win32_Process
   // CIM inventory. The latter can take minutes or hang under restricted Windows
   // environments, leaving uv/python/browser children behind after smoke tests.
-  spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+  spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
 }

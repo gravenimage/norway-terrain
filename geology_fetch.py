@@ -1,7 +1,7 @@
 """Fetch NGU bedrock + Quaternary + faults for the Rogaland bbox and emit binaries.
 
 Run with:
-    uv run --no-project --with requests --with shapely --with mapbox-earcut --with numpy --with rasterio --with pyproj python geology_fetch.py
+    uv run --no-project --with requests --with shapely --with numpy --with rasterio python geology_fetch.py
 """
 from __future__ import annotations
 
@@ -15,41 +15,18 @@ from typing import Iterable
 import numpy as np
 import rasterio
 import requests
-from pyproj import Transformer
 from shapely import wkb
-from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon, shape
-from shapely.ops import transform as shp_transform
+from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon
 
-from geology import lookup, polygons, rasterize, wfs, writers
+from geology import lookup, polygons, rasterize, writers
 
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / "geology_cache"
 DEM = ROOT / "rogaland_10m.tif"
-CELL_SIZE_M = 4000.0
 # Geology overlay raster: pixel size in metres. The overlay is sampled by the
 # terrain fragment shader, so it never causes terrain pokethrough regardless
 # of resolution; this controls only visual sharpness of class boundaries.
 GEOLOGY_RASTER_M = 50.0
-
-# WGS84 bbox for Rogaland (matches existing scripts)
-BBOX_WGS84 = (4.0, 58.0, 7.5, 60.5)
-TILE_DEG = 0.4
-
-# Original WFS endpoints from the plan. NGU currently advertises these layers through
-# WMS/download services rather than a public WFS, so main() uses the live NGU Atom
-# download API below and keeps the WFS helper for cache/debug compatibility.
-SVC_BEDROCK = {
-    "url": "https://geo.ngu.no/mapserver/BerggrunnWFS2",
-    "type": "berggrunn:bergartflate",
-}
-SVC_QUAT = {
-    "url": "https://geo.ngu.no/mapserver/LosmasserWFS",
-    "type": "losmasser:LosmasseFlate",
-}
-SVC_FAULT = {
-    "url": "https://geo.ngu.no/mapserver/BerggrunnWFS2",
-    "type": "berggrunn:strukturlinje",
-}
 
 DOWNLOAD_BEDROCK_N250 = "https://nedlasting.ngu.no/api/fileproxy/7c39be66-77b6-4b74-b58d-53b6bee90067/3ca2d651-bd73-44ec-89af-997da08cf783"
 DOWNLOAD_QUAT_REGIONAL = "https://nedlasting.ngu.no/api/fileproxy/e5847c27-0c30-44b6-9198-a797c177fa20/07623320-6968-4de0-9519-c13a9321963c"
@@ -86,7 +63,6 @@ FAULT_TYPE_INDEX = {
     # everything else -> 3
 }
 
-PROJ_4326_TO_25833 = Transformer.from_crs(4326, 25833, always_xy=True).transform
 FeatureRecord = tuple[object, dict]
 
 
@@ -153,39 +129,9 @@ def _line_parts(geom) -> list[LineString]:
     return []
 
 
-def _features_to_prepared(
-    feats: Iterable[dict],
-    name_field_candidates: Iterable[str],
-    scale_field: str,
-    lk: lookup.Lookup,
-) -> list[polygons.PreparedPoly]:
-    out: list[polygons.PreparedPoly] = []
-    for f in feats:
-        geom = f.get("geometry")
-        props = f.get("properties") or {}
-        if not geom:
-            continue
-        name = _pick_prop(props, name_field_candidates)
-        if not name:
-            continue
-        scale = str(props.get(scale_field, "N250"))
-        try:
-            sg = shape(geom)
-            sg = shp_transform(PROJ_4326_TO_25833, sg)
-        except Exception:
-            continue
-        for p in _polygon_parts(sg):
-            rid = lk.id_for(name, scale)
-            outer = _xy_ring(p.exterior.coords)
-            holes = [_xy_ring(r.coords) for r in p.interiors]
-            out.append(polygons.PreparedPoly(rings=[outer, *holes], rock_id=rid))
-    return out
-
-
 def _records_to_prepared(
     records: Iterable[FeatureRecord],
     name_field_candidates: Iterable[str],
-    scale_field: str,
     lk: lookup.Lookup,
 ) -> list[polygons.PreparedPoly]:
     out: list[polygons.PreparedPoly] = []
@@ -193,7 +139,7 @@ def _records_to_prepared(
         name = _pick_prop(props, name_field_candidates)
         if not name:
             continue
-        scale = _pick_prop(props, [scale_field]) or "N250"
+        scale = _pick_prop(props, ["egnetMålestokk"]) or "N250"
         rid = lk.id_for(name, str(scale))
         for p in _polygon_parts(geom):
             try:
@@ -387,20 +333,6 @@ def _read_gpkg_records(gpkg_path: Path, layer: str, columns: Iterable[str]) -> l
     return out
 
 
-def _fetch_layer(svc: dict, label: str) -> list[dict]:
-    print(f"\n[{label}] tiled WFS fetch ...", flush=True)
-    feats: list[dict] = []
-    tiles = list(wfs.tile_grid(BBOX_WGS84, deg=TILE_DEG))
-    for i, t in enumerate(tiles):
-        print(f"  tile {i + 1}/{len(tiles)}: {t}", flush=True)
-        data = wfs.fetch_tile(CACHE, label, t, svc["url"], typename=svc["type"])
-        feats.extend(data.get("features") or [])
-    print(f"[{label}] raw features: {len(feats)}")
-    feats = wfs.dedup_features(feats)
-    print(f"[{label}] after dedup: {len(feats)}")
-    return feats
-
-
 def _load_download_records() -> tuple[list[FeatureRecord], list[FeatureRecord], list[FeatureRecord]]:
     bedrock_root = _extract_archive("bedrock", _download_archive("bedrock", DOWNLOAD_BEDROCK_N250))
     quat_root = _extract_archive("quaternary", _download_archive("quaternary", DOWNLOAD_QUAT_REGIONAL))
@@ -420,7 +352,7 @@ def _load_download_records() -> tuple[list[FeatureRecord], list[FeatureRecord], 
 
 def _build_polygon_layer(
     label: str,
-    records: list[FeatureRecord] | list[dict],
+    records: list[FeatureRecord],
     name_fields: list[str],
     palette: dict,
     out_bin: Path,
@@ -438,10 +370,7 @@ def _build_polygon_layer(
     header, so the shader can map vWorld.xy to UV directly.
     """
     lk = lookup.Lookup(palette=palette)
-    if records and isinstance(records[0], dict):
-        prepared = _features_to_prepared(records, name_fields, scale_field="malestokk", lk=lk)  # type: ignore[arg-type]
-    else:
-        prepared = _records_to_prepared(records, name_fields, scale_field="egnetMålestokk", lk=lk)  # type: ignore[arg-type]
+    prepared = _records_to_prepared(records, name_fields, lk)
     print(f"[{label}] prepared polys: {len(prepared)}")
 
     grid, snapped_abs, (w, h) = rasterize.rasterize_polygons(
@@ -459,27 +388,14 @@ def _build_polygon_layer(
     covered = int((grid != 0).sum())
     print(
         f"[{label}] wrote {out_bin.name} ({w}x{h}={w*h:,} px, {sz_mb:.1f} MB, "
-        f"{100.0*covered/(w*h):.1f}% covered) + {out_json.name} ({len(lk._entries)} types)"
+        f"{100.0*covered/(w*h):.1f}% covered) + {out_json.name} ({len(lk.entries)} types)"
     )
 
 
-def _build_fault_layer(records: list[FeatureRecord] | list[dict], dem, dem_tf, dem_w, dem_h, cx_off, cy_off) -> None:
+def _build_fault_layer(records: list[FeatureRecord], dem, dem_tf, dem_w, dem_h, cx_off, cy_off) -> None:
     print("\n[faults] preparing line groups ...", flush=True)
     groups_pts: dict[int, list[tuple[float, float, float]]] = {}
-    if records and isinstance(records[0], dict):
-        feature_iter = []
-        for f in records:  # type: ignore[assignment]
-            geom = f.get("geometry") or {}
-            props = f.get("properties") or {}
-            try:
-                sg = shp_transform(PROJ_4326_TO_25833, shape(geom))
-            except Exception:
-                continue
-            feature_iter.append((sg, props))
-    else:
-        feature_iter = records  # type: ignore[assignment]
-
-    for geom, props in feature_iter:
+    for geom, props in records:
         key = _pick_prop(props, ["objtype", "strukturtype", "type"]) or "other"
         idx = FAULT_TYPE_INDEX.get(str(key).lower(), 3)
         for line in _line_parts(geom):

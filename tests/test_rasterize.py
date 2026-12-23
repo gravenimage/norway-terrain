@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import struct
+import json
 from pathlib import Path
 
 import numpy as np
+from shapely.geometry import box
 
+import geology_fetch
 from geology import polygons, rasterize, lookup
 
 
@@ -69,9 +72,26 @@ def test_palette_writes_1_based_keys(tmp_path: Path):
     lk.id_for("gneiss", "N250")    # gets id 1 internally
     out = tmp_path / "p.json"
     rasterize.write_palette(out, lk)
-    import json
     j = json.loads(out.read_text(encoding="utf-8"))
     assert set(j.keys()) == {"1", "2"}
     assert j["1"]["name"] == "granite"
     assert j["1"]["color"] == "#abcdef"
     assert j["2"]["name"] == "gneiss"
+
+
+def test_projected_geology_records_keep_holes_and_palette_scale(tmp_path):
+    poly = box(100, 200, 250, 350).difference(box(150, 250, 200, 300))
+    raster = tmp_path / "layer.bin"
+    palette = tmp_path / "layer.json"
+    geology_fetch._build_polygon_layer(
+        "test", [(poly, {"NAME": "Gneis", "egnetMålestokk": "N50"})],
+        name_fields=["name"], palette={"gneis": "#abcdef"}, out_bin=raster,
+        out_json=palette, magic=b"BRR1", abs_bbox=(100, 200, 250, 350),
+        cx_off=175, cy_off=275,
+    )
+    data = raster.read_bytes()
+    assert struct.unpack_from("<4sIII4f", data) == (b"BRR1", 1, 3, 3, -75, -75, 75, 75)
+    assert np.frombuffer(data, dtype="<u2", offset=32).tolist() == [1, 1, 1, 1, 0, 1, 1, 1, 1]
+    assert json.loads(palette.read_text(encoding="utf8")) == {
+        "1": {"name": "Gneis", "color": "#abcdef", "scale": "N50"},
+    }
