@@ -11,7 +11,7 @@ Explore south-western Norway in a browser, drive the E39 or Fv450, and inspect b
 From the repository root, run `python serve.py` with Python 3.10+ or `uv run serve.py` with [uv](https://docs.astral.sh/uv/). The launcher restores the elevation raster and canopy from `data_parts/`, starts a local server and opens [the viewer](http://localhost:8000/viewer.html). Check the printed URL if port 8000 is busy. Use `--no-browser` to serve only, and Ctrl+C to stop.
 
 - Left-drag to pan, right-drag to orbit and scroll to zoom. The camera position survives reloads.
-- Adjust **Hillside ink** in Controls for tapered strokes on steep slopes and outlines along ridges and the skyline. Set it to 0% for the original shading. Bedrock and Quaternary views temporarily hide the ink.
+- **Controls → Hillside ink** sets the strength of slope hatching and ridge outlines. It defaults to 75%. Set it to 0% for the original shading. Bedrock and Quaternary views hide the ink.
 - Zoom in to see buildings and trees. The overview starts beyond their visibility range. On first run, the server prepares reusable forest packs in `.viewer-cache/` while terrain loads.
 - Select a route and endpoint in Road Trip to go directly to a road. The two routes are Mekjarvik–Egersund and Ålgård–Byrkjedalstunet.
 - Turn on a geology layer and click terrain to identify it. Use the blend slider to see the underlying landscape.

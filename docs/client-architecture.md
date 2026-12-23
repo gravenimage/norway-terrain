@@ -8,7 +8,7 @@
 
 - `core/load.js` retries transient requests. `ui/progress.js` exposes layer failures and retry actions. Roads, the forest index, labels and the route can start independently. Building data waits for an in-range view. Geology loads on demand.
 - `rendering/render-loop.js` schedules frames on changes. The drive advances the camera before terrain selection and culling. Async work that changes the visible scene must invalidate it. Materials share uniform objects by reference.
-- With Hillside ink enabled, `rendering/ridge-ink.js` draws the selected terrain into a WebGL 2 depth buffer capped at 1440 × 900. The terrain shader compares nearby depths to outline crests. WebGL 1 retains slope hatching only.
+- `rendering/ridge-ink.js` outlines crests using a WebGL 2 depth buffer capped at 1440 × 900. Keep depth meshes paired with their tile uniforms across draw order changes to prevent flicker. WebGL 1 supports hatching only.
 - `terrain/terrain-lod.js` selects a quadtree cover, uses parent textures while children load and recycles meshes. `terrain/road-terrain.js` requests nearby detailed tiles through a single worker. Resident detail replaces the corresponding grid. The same triangles supply driving and placement heights.
 - `services/placement-obstacles.js` connects the road and building indexes to forest placement. `features/forest.js` manages canopy and detailed tree cells. `viewer_packs.py` prepares reusable packs for `serve.py` and the browser can fall back to the regional binaries.
 
@@ -54,7 +54,7 @@ Run `npm ci` before the JS suites. Browser tests need Playwright Chromium. Run t
 | `python -m unittest tests.test_viewer_packs` | Forest packs, HTTP headers and cache discovery |
 | `npm run test:python` | Python pipeline tests via uv, including integration probes with local data |
 | `node --test tests-js/road-render.test.mjs` | Isolated WebGL road render |
-| `node --test tests-js/ink-render.test.mjs` | Hatching, ridges, skyline and water on one tile from the combined cache, in grid and detailed modes |
+| `node --test tests-js/ink-render.test.mjs` | Hatching, skyline, water and flicker when tiles change order. Requires the combined cache |
 | `npm run test:roads` | Both drives and seams in the roads-only cache |
 | `npm run test:lakes` | Same audits on the combined cache and an isolated Mosvatnet WebGL render |
 | `npm run test:viewer`, `npm run test:stream:browser` | Main viewer boot, controls, streaming and recovery |
