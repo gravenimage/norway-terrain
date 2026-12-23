@@ -3,53 +3,59 @@
  */
 
 import { roadMaskUniformsGLSL, roadMaskFunctionGLSL } from './road-mask-glsl.js';
-import { fogFadeUniformsGLSL, sunWrapLightingGLSL, fogBlendGLSL, distanceFadeAlphaGLSL } from './shared-chunks.js';
+import { fogFadeUniformsGLSL, fogBlendGLSL, distanceFadeAlphaGLSL } from './shared-chunks.js';
 
-/**
- * Vertex shader for instanced tree meshes that scales canopy and trunk parts around terrain-anchored positions.
- * Expects aPart, iPos, iSize, iRot, iCanopyA, iCanopyB attributes plus uExag and uExtraLift uniforms.
- */
 export const treeVertexShader = String.raw`
 #include <common>
 #include <logdepthbuf_pars_vertex>
 attribute float aPart;
 attribute vec3 iPos;
-attribute vec2 iSize;        // x = base radius (m), y = height (m)
-attribute float iRot;        // random yaw
-attribute vec3 iCanopyA;     // lower / outer colour
-attribute vec3 iCanopyB;     // upper colour
+attribute vec2 iSize;
+attribute float iRot;
+attribute vec4 iFoliage; // crown colour, road lookup needed
+attribute vec4 iProfile; // lower/upper ring heights and radii
 uniform float uExag;
 uniform float uExtraLift;
+uniform float uFadeFar;
+uniform vec3 uSun;
 varying vec3 vColor;
-varying vec3 vNormal;
 varying vec3 vWorld;
+varying float vCheckRoad;
 void main(){
-  vec3 p = position;
-  // canopy parts (0,1) scale by (radius, radius, height); trunk (2) scales tightly
-  if (aPart < 1.5) {
-    p.x *= iSize.x;
-    p.y *= iSize.x;
-    p.z *= iSize.y;
-  } else {
-    p.x *= iSize.x * 0.18;
-    p.y *= iSize.x * 0.18;
-    p.z *= iSize.y * 0.18;
+  vec3 root = vec3(iPos.xy, iPos.z * uExag + uExtraLift);
+  // A 4 km cell can extend well beyond the tree fade. Reject entire
+  // instances before evaluating crown transforms, lighting or road masks.
+  vec3 delta = root - cameraPosition;
+  float limit = uFadeFar + iSize.y + iSize.x;
+  if (dot(delta, delta) > limit * limit) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
   }
   float c = cos(iRot), s = sin(iRot);
-  vec2 r = vec2(c*p.x - s*p.y, s*p.x + c*p.y);
-  p.x = r.x; p.y = r.y;
-  p += iPos;
-  // baseZ is already a real terrain elevation; lift it by exag (terrain is exaggerated, so trees should sit on top)
-  p.z = (iPos.z) * uExag + (p.z - iPos.z) + uExtraLift;
-  vec3 N = normal;
-  vec2 nr = vec2(c*N.x - s*N.y, s*N.x + c*N.y);
-  N = normalize(vec3(nr, N.z));
-  vNormal = N;
-  if (aPart < 0.5)      vColor = iCanopyA;       // lower skirt
-  else if (aPart < 1.5) vColor = iCanopyB;       // upper spike
-  else                  vColor = vec3(0.27, 0.18, 0.10); // trunk
-  vWorld = p;
-  gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+  vec2 radial = mat2(c, s, -s, c) * position.xy;
+  float z = position.z;
+  float radius = iSize.x;
+  if (aPart > 0.5) {
+    radius = min(0.42, radius * 0.095);
+    vec3 bark = iProfile.z < 0.72 ? vec3(0.56,0.52,0.44) : vec3(0.23,0.14,0.08);
+    vColor = bark * (0.56 + 0.28 * dot(radial, uSun.xy));
+  } else {
+    if (z < 0.25) {
+      z = iProfile.x;
+      radius *= iProfile.z;
+    } else if (z < 0.75) {
+      z = iProfile.y;
+      radius *= iProfile.w;
+    }
+    // Offset the shoulders and apex with yaw, keeping the trunk rooted.
+    radial += vec2(s, -c) * (position.z * (iProfile.w - 0.67));
+    vec3 N = normalize(vec3(radial, position.z * 1.3 + 0.12));
+    float light = 0.43 + 0.79 * max(0.0, dot(N, uSun));
+    vColor = iFoliage.rgb * light * (0.70 + 0.50 * position.z);
+  }
+  vCheckRoad = iFoliage.w;
+  vWorld = root + vec3(radial * radius, z * iSize.y);
+  gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
   #include <logdepthbuf_vertex>
 }`;
 
@@ -61,7 +67,7 @@ export const treeFragmentShader = String.raw`
 precision highp float;
 #include <common>
 #include <logdepthbuf_pars_fragment>
-varying vec3 vNormal;
+varying float vCheckRoad;
 varying vec3 vColor;
 varying vec3 vWorld;
 ${fogFadeUniformsGLSL}
@@ -69,14 +75,11 @@ ${roadMaskUniformsGLSL}
 ${roadMaskFunctionGLSL}
 void main(){
   #include <logdepthbuf_fragment>
-  if (roadFootprintHalfWidth(vWorld.xy, 0.5) >= 0.0) discard;
-  vec3 N = normalize(vNormal);
-  float diff = clamp(dot(N, normalize(uSun)), 0.0, 1.0);
-  ${sunWrapLightingGLSL({ low: 0.35, span: 0.80 })}
-  vec3 col = vColor * wrap;
   float dist = length(vWorld - cameraPosition);
-  ${fogBlendGLSL}
   ${distanceFadeAlphaGLSL}
   if (alpha < 0.01) discard;
+  if (vCheckRoad > 0.5 && roadFootprintHalfWidth(vWorld.xy, 0.5) >= 0.0) discard;
+  vec3 col = vColor;
+  ${fogBlendGLSL}
   gl_FragColor = vec4(col, alpha);
 }`;

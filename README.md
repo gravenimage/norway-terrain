@@ -12,7 +12,7 @@ From the repository root, run `python serve.py` with Python 3.10+ or `uv run ser
 
 - Left-drag to pan, right-drag to orbit and scroll to zoom. The camera position survives reloads.
 - **Controls → Hillside ink** sets the strength of slope hatching and ridge outlines. It defaults to 75%. Set it to 0% for the original shading. Bedrock and Quaternary views hide the ink.
-- Zoom in to see buildings and trees. The overview starts beyond their visibility range. On first run, the server prepares reusable forest packs in `.viewer-cache/` while terrain loads.
+- Zoom in for mixed woodland and buildings. Timber siding, windows and roof details fade in as you get closer. On first run, the server prepares reusable forest packs in `.viewer-cache/` while terrain loads.
 - Select a route and endpoint in Road Trip to go directly to a road. The two routes are Mekjarvik–Egersund and Ålgård–Byrkjedalstunet.
 - Turn on a geology layer and click terrain to identify it. Use the blend slider to see the underlying landscape.
 - If a layer fails, check its status and retry. If the viewer looks stale after an upgrade, restart the server and reload the page.

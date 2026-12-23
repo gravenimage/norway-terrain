@@ -44,19 +44,23 @@ test('generateForestBins produces K_TREES instances per seed in unobstructed cel
   assert.equal(bins.length, 2);
   assert.equal(summary.cells, 2);
   assert.equal(summary.seeds, 2);
-  assert.equal(summary.K_TREES, 16);
-  // 2 seeds × 16 trees, none culled (empty obstacles).
-  assert.equal(summary.instances, 32);
+  assert.equal(summary.K_TREES, 20);
+  // 2 seeds × 20 trees, none culled (empty obstacles).
+  assert.equal(summary.instances, 40);
   assert.equal(summary.culled, 0);
   assert.equal(lastProgress.current, lastProgress.total);
   // Each bin's first instance must have a finite position and positive size.
   for (const bin of bins) {
-    assert.equal(bin.instanceCount, 16);
+    assert.equal(bin.instanceCount, 20);
     assert.ok(Number.isFinite(bin.iPos[0]));
     assert.ok(bin.iSize[0] > 0); // radius
     assert.ok(bin.iSize[1] > 0); // height
-    // canopy colours: A channel within palette envelope [0.04, 0.5].
-    assert.ok(bin.iCanopyA[0] >= 0.04 && bin.iCanopyA[0] <= 0.5);
+    assert.ok(bin.iFoliage instanceof Uint8Array);
+    assert.ok(bin.iProfile instanceof Uint8Array);
+    assert.equal(bin.iFoliage.length, 4 * bin.instanceCount);
+    assert.equal(bin.iProfile.length, 4 * bin.instanceCount);
+    const bytes = Object.values(bin).reduce((total, a) => total + (a.byteLength || 0), 0);
+    assert.ok(bytes <= 16 * 48, 'denser seed must fit the previous upload budget');
   }
 });
 
@@ -96,7 +100,7 @@ test('TIN footprints exclude whole seeds without shifting the next seed’s jitt
   const { bin, excludedSeeds } = generateForestCell({ ...options, excludeSeed: x => x < 70 });
   assert.equal(excludedSeeds, 1);
   assert.equal(bin.instanceCount, 6);
-  for (const attr of ['iPos', 'iSize', 'iRot', 'iCanopyA', 'iCanopyB']) {
+  for (const attr of ['iPos', 'iSize', 'iRot', 'iFoliage', 'iProfile']) {
     const half = all[attr].length / 2;
     assert.deepEqual(bin[attr].subarray(0, half), all[attr].subarray(half));
   }
@@ -118,5 +122,28 @@ test('the worker excludes individual trees near roads and keeps the rest of the 
   assert.ok(summary.culled > 0 && summary.culled < summary.K_TREES);
   const [bin] = bins;
   assert.equal(bin.instanceCount + summary.culled, summary.K_TREES);
-  for (let i = 0; i < bin.instanceCount; i++) assert.ok(Math.abs(bin.iPos[3*i+1] - 50) > 8);
+  for (let i = 0; i < bin.instanceCount; i++) {
+    assert.ok(Math.abs(bin.iPos[3*i+1] - 50) > 8);
+    assert.equal(bin.iFoliage[i*4+3], 255, 'keep the road mask for overhanging branches');
+  }
+});
+
+test('mixed stands use distinct crown profiles and skip road lookups in empty cells', () => {
+  const seeds = Array.from({ length: 12 }, (_, i) => ({
+    cx: 50, cy: 50 + 48 * i, bz: 100, height: 12, species: i % 4, sizeJitter: 99, colorJitter: i * 23,
+  }));
+  const roads = {
+    cellStarts: new Uint32Array(11), gridW: 1, gridH: 10, cellSize: 100, xMinC: 0, yMinC: 0,
+  };
+  const profiles = new Set();
+  generateForestBins({ forestBuffer: makeSyntheticTRE2({ seeds }), obstacleState: { roads }, onBin(bin) {
+    for (let i = 0; i < bin.instanceCount; i++) {
+      const p = i * 4;
+      const [base, shoulder, lower, upper] = bin.iProfile.subarray(p, p + 4);
+      assert.ok(base > 0 && base < shoulder && shoulder < 255);
+      assert.equal(bin.iFoliage[p+3], 0);
+      profiles.add(upper === 255 ? 'birch' : lower === 255 ? 'spruce' : 'pine');
+    }
+  } });
+  assert.equal(profiles.size, 3);
 });

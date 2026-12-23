@@ -2,7 +2,7 @@
 
 import { parseForestBuffer, FOREST_CONTRACT } from '../client/features/forest-parse.js';
 import { generateForestCell } from '../client/features/forest-generate.js';
-import { makeTreeGeometry } from '../client/features/geometry-builders.js';
+import { makeTreeGeometry, buildTreeInstances } from '../client/features/geometry-builders.js';
 import { createTreeMaterial } from '../client/rendering/material-factory.js';
 
 // Keep trunks in contact with sloping ground.
@@ -207,17 +207,7 @@ export function createTinTrees({
     });
     culledByFootprint += excludedSeeds;
     if (!bin) return null;
-    const { iPos, iSize, iRot, iCanopyA, iCanopyB, instanceCount } = bin;
-    const ig = new THREE.InstancedBufferGeometry();
-    ig.setAttribute('position', treeGeom.getAttribute('position'));
-    ig.setAttribute('normal', treeGeom.getAttribute('normal'));
-    ig.setAttribute('aPart', treeGeom.getAttribute('aPart'));
-    ig.setAttribute('iPos', new THREE.InstancedBufferAttribute(iPos, 3));
-    ig.setAttribute('iSize', new THREE.InstancedBufferAttribute(iSize, 2));
-    ig.setAttribute('iRot', new THREE.InstancedBufferAttribute(iRot, 1));
-    ig.setAttribute('iCanopyA', new THREE.InstancedBufferAttribute(iCanopyA, 3));
-    ig.setAttribute('iCanopyB', new THREE.InstancedBufferAttribute(iCanopyB, 3));
-    ig.instanceCount = instanceCount;
+    const { geometry: ig } = buildTreeInstances(treeGeom, bin);
     const mesh = new THREE.Mesh(ig, material);
     mesh.frustumCulled = false;
     return mesh;

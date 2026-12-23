@@ -54,12 +54,16 @@ float _roadMaskDistSeg(vec2 p, vec2 a, vec2 b) {
 float roadFootprintHalfWidth(vec2 p, float margin) {
   if (uRoadShow < 0.5 || uRoadReady < 0.5) return -1.0;
   vec2 cf = (p - uRoadOrigin) / uRoadCell;
-  vec2 cellF = floor(cf);
+  // The grid indexes each segment expanded by its class half-width.
+  // Only the extra fringe can reach a segment in a neighbouring cell.
+  vec2 first = min(floor(cf - margin / uRoadCell), uRoadGridDims - 1.0);
+  vec2 last = max(floor(cf + margin / uRoadCell), vec2(0.0));
   float minDist = 1e9;
   float minClsF = -1.0;
-  for (int dy = -1; dy <= 1; dy++) {
-    for (int dx = -1; dx <= 1; dx++) {
-      vec2 c = cellF + vec2(float(dx), float(dy));
+  for (int dy = 0; dy < 2; dy++) {
+    for (int dx = 0; dx < 2; dx++) {
+      vec2 c = first + vec2(float(dx), float(dy));
+      if (c.x > last.x || c.y > last.y) continue;
       if (c.x < 0.0 || c.y < 0.0 || c.x >= uRoadGridDims.x || c.y >= uRoadGridDims.y) continue;
       vec2 cellUV = vec2((c.x + 0.5) / uRoadGridDims.x, (c.y + 0.5) / uRoadGridDims.y);
       vec2 hdr = texture2D(uRoadGrid, cellUV).rg;

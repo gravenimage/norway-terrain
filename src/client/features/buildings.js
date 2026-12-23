@@ -14,29 +14,18 @@ export const BUILDING_CONTRACT = Object.freeze({
   cellSizeMetres: 8000,
 });
 
-const PAL = [
-  [0.61,0.16,0.15], // 0 falu red
-  [0.93,0.90,0.83], // 1 white
-  [0.79,0.63,0.31], // 2 ochre
-  [0.83,0.63,0.09], // 3 mustard
-  [0.42,0.12,0.09], // 4 dark red
-  [0.71,0.69,0.66], // 5 apt grey
-  [0.81,0.77,0.68], // 6 apt beige
-  [0.85,0.78,0.65], // 7 apt cream
-  [0.61,0.59,0.56], // 8 commercial concrete
-  [0.76,0.74,0.70], // 9 commercial light
-  [0.48,0.47,0.44], //10 commercial grey
-  [0.44,0.31,0.17], //11 cabin brown
+// Linear RGB, packed once at cell creation. Preserve the BLD1 palette
+// families while varying the timber paints and roof finishes within them.
+const WALLS = [
+  [142, 27, 22], [230, 223, 202], [203, 144, 53], [201, 120, 32],
+  [92, 22, 19], [156, 157, 153], [197, 184, 148], [215, 203, 175],
+  [135, 140, 141], [170, 175, 168], [96, 103, 107], [88, 49, 29],
 ];
-
-/**
- * Choose a roof color from a BLD1 type for instanced houses.
- */
-function roofFor(typeIdx){
-  if (typeIdx === 0 || typeIdx === 3) return [0.16,0.16,0.18]; // dark slate
-  if (typeIdx === 1) return [0.32,0.30,0.28];
-  return [0.45,0.45,0.43];
-}
+const TIMBER = [[69, 103, 118], [92, 119, 88], [73, 78, 82], [169, 79, 45]];
+const ROOFS = [
+  [35, 39, 46], [57, 60, 62], [28, 35, 37], [107, 43, 29],
+  [148, 61, 33], [59, 49, 43], [47, 69, 61], [83, 90, 93],
+];
 
 /**
  * Parse the BLD1 building seed binary without depending on THREE.
@@ -101,8 +90,8 @@ export function createBuildingLayer({ THREE, group, uniforms, material, elevatio
     const iPos = new Float32Array(m * 3);
     const iSize = new Float32Array(m * 3);
     const iRot = new Float32Array(m);
-    const iWallColor = new Float32Array(m * 3);
-    const iRoofColor = new Float32Array(m * 3);
+    const iWallColor = new Uint8Array(m * 4);
+    const iRoofColor = new Uint8Array(m * 4);
     const iRoofH = new Float32Array(m);
     let bxMin = Infinity, byMin = Infinity, bxMax = -Infinity, byMax = -Infinity;
     let w = 0;
@@ -122,14 +111,24 @@ export function createBuildingLayer({ THREE, group, uniforms, material, elevatio
       iPos[w * 3 + 0] = cx; iPos[w * 3 + 1] = cy; iPos[w * 3 + 2] = bz - sink;
       iSize[w * 3 + 0] = L; iSize[w * 3 + 1] = W; iSize[w * 3 + 2] = H;
       iRot[w] = a;
-      const wc = PAL[ci] || PAL[1];
-      iWallColor[w * 3 + 0] = wc[0]; iWallColor[w * 3 + 1] = wc[1]; iWallColor[w * 3 + 2] = wc[2];
-      const rc = roofFor(t);
-      iRoofColor[w * 3 + 0] = rc[0]; iRoofColor[w * 3 + 1] = rc[1]; iRoofColor[w * 3 + 2] = rc[2];
-      let rh = 0;
-      if (rf === 1) rh = Math.min(0.55 * W, 4.5);
-      else if (rf === 2) rh = Math.min(0.40 * W, 3.5);
-      iRoofH[w] = rh;
+      // Use the original record index, independent of loading order or TIN filtering.
+      const key = Math.imul(idx + 1, 0x9e3779b1);
+      const hash = Math.imul(key ^ (key >>> 16), 0x85ebca6b) >>> 0;
+      const style = (hash >>> 16) & 7;
+      const timber = t === 0 || t === 3;
+      const wall = timber && (hash & 3) === 0 ? TIMBER[(hash >>> 8) & 3] : WALLS[ci] || WALLS[1];
+      const roof = ROOFS[rf === 0 ? (hash >>> 30) % 3 : hash >>> 29];
+      const shade = 0.85 + ((hash >>> 9) & 63) * 0.004;
+      const offset = w * 4;
+      for (let channel = 0; channel < 3; channel++) {
+        iWallColor[offset + channel] = wall[channel] * shade;
+        iRoofColor[offset + channel] = roof[channel] * shade;
+      }
+      iWallColor[offset + 3] = t * 8 + style;
+      // Shorten the ridge on hip roofs. Keep explicit flat roofs level.
+      iRoofColor[offset + 3] = rf === 2 ? Math.min(249, Math.round(255 * W / L)) : 0;
+      const pitch = 0.31 + ((hash >>> 20) & 63) * 0.004;
+      iRoofH[w] = rf === 1 ? Math.min(pitch * W, 4.5) : rf === 2 ? Math.min(0.40 * W, 3.5) : 0;
       if (cx < bxMin) bxMin = cx; if (cy < byMin) byMin = cy;
       if (cx > bxMax) bxMax = cx; if (cy > byMax) byMax = cy;
       w += 1;
@@ -138,12 +137,13 @@ export function createBuildingLayer({ THREE, group, uniforms, material, elevatio
     const cellCx = (bxMin + bxMax) / 2, cellCy = (byMin + byMax) / 2;
     const radius = Math.hypot(bxMax - cellCx, byMax - cellCy) + 60;
     const ig = new THREE.InstancedBufferGeometry();
+    ig.setIndex(houseGeom.index);
     ig.setAttribute('position', houseGeom.getAttribute('position'));
     ig.setAttribute('normal', houseGeom.getAttribute('normal'));
     ig.setAttribute('aPart', houseGeom.getAttribute('aPart'));
     for (const [name, array] of Object.entries({ iPos, iSize, iRot, iWallColor, iRoofColor, iRoofH })) {
       const size = array.length / m;
-      ig.setAttribute(name, new THREE.InstancedBufferAttribute(array.subarray(0, w * size), size));
+      ig.setAttribute(name, new THREE.InstancedBufferAttribute(array.subarray(0, w * size), size, array instanceof Uint8Array));
     }
     ig.instanceCount = w;
     const mesh = new THREE.Mesh(ig, material);

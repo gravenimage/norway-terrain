@@ -1,9 +1,9 @@
 /** Resident forest worker. Keep the obstacle snapshot and a small seed cache.
  * Only the main thread queues work so camera changes supersede old requests. */
-import { generateForestBins } from '../features/forest-generate.js?v=2';
+import { generateForestBins } from '../features/forest-generate.js?v=3';
 import { parseForestBuffer } from '../features/forest-parse.js';
 import { readAsset } from '../core/load.js';
-import { FWR_READY, FWS_INIT, FWS_GENERATE, FWR_BIN, FWR_ERROR } from '../features/forest-protocol.js?v=2';
+import { TREE_ATTRIBUTES, FWR_READY, FWS_INIT, FWS_GENERATE, FWR_BIN, FWR_ERROR } from '../features/forest-protocol.js?v=3';
 
 let obstacles, base;
 const packs = new Map();
@@ -41,7 +41,7 @@ self.onmessage = async ({ data }) => {
       parsed, cellKey: data.x * 100000 + data.y, obstacleState: obstacles,
       onBin: result => { bin = result; },
     });
-    const transfer = bin ? [bin.iPos, bin.iSize, bin.iRot, bin.iCanopyA, bin.iCanopyB].map(a => a.buffer) : [];
+    const transfer = bin ? Object.keys(TREE_ATTRIBUTES).map(name => bin[name].buffer) : [];
     self.postMessage({ type: FWR_BIN, bin }, transfer);
   } catch (error) {
     self.postMessage({ type: FWR_ERROR, message: error.message });

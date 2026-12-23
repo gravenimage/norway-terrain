@@ -1,5 +1,6 @@
 /** @file THREE.BufferGeometry builders consumed by buildings, forest, and amenities. */
 import * as THREE from 'three';
+import { TREE_ATTRIBUTES } from './forest-protocol.js?v=3';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /**
@@ -8,54 +9,38 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
  * walls from roof faces; building instances add iPos/iSize/iRot/color attrs.
  */
 export function makeHouseGeometry(){
-  const verts = [];   // [x,y,z, nx,ny,nz, part]
-  /**
-   * Append one house triangle with a shared normal and wall/roof part marker.
-   */
-  function tri(a, b, c, n, part){
-    verts.push(...a, ...n, part, ...b, ...n, part, ...c, ...n, part);
+  const positions = [], normals = [], parts = [], indices = [];
+  function face(points, normal, part) {
+    const i = parts.length;
+    for (const p of points) {
+      positions.push(...p);
+      normals.push(...normal);
+      parts.push(part);
+    }
+    indices.push(i, i + 1, i + 2);
+    if (points.length === 4) indices.push(i, i + 2, i + 3);
   }
-  /**
-   * Append two triangles forming one house quad with the same part marker.
-   */
-  function quad(a, b, c, d, n, part){ tri(a,b,c,n,part); tri(a,c,d,n,part); }
 
   // wall corners (z=0 / z=1)
   const c000=[-.5,-.5,0], c100=[.5,-.5,0], c110=[.5,.5,0], c010=[-.5,.5,0];
   const c001=[-.5,-.5,1], c101=[.5,-.5,1], c111=[.5,.5,1], c011=[-.5,.5,1];
   // walls (no bottom / no top: top is replaced by roof)
-  quad(c000,c100,c101,c001, [0,-1,0], 0); // south
-  quad(c100,c110,c111,c101, [1,0,0],  0); // east
-  quad(c110,c010,c011,c111, [0,1,0],  0); // north
-  quad(c010,c000,c001,c011, [-1,0,0], 0); // west
+  face([c000,c100,c101,c001], [0,-1,0], 0);
+  face([c100,c110,c111,c101], [1,0,0], 0);
+  face([c110,c010,c011,c111], [0,1,0], 0);
+  face([c010,c000,c001,c011], [-1,0,0], 0);
   // roof: ridge along X axis, peak at z=2 (in unit space; scaled by iRoofH in shader)
   const rw=[-.5,0,2], re=[.5,0,2];
-  // south slope (faces -y, +z)
-  const ny = Math.SQRT1_2; // for visualisation; shader recomputes anyway
-  quad(c001, c101, re, rw, [0,-ny,ny], 1);
-  // north slope
-  quad(c111, c011, rw, re, [0, ny, ny], 1);
-  // west gable triangle
-  tri(c001, rw, c011, [-1,0,0], 1);
-  // east gable triangle
-  tri(c101, c111, re, [1,0,0], 1);
+  face([c001,c101,re,rw], [0,-1,1], 1);
+  face([c111,c011,rw,re], [0,1,1], 1);
+  face([c001,rw,c011], [-1,0,0], 2);
+  face([c101,c111,re], [1,0,0], 2);
 
-  const stride = 7; // floats per vertex
-  const f = new Float32Array(verts);
-  const n = f.length / stride;
-  const positions = new Float32Array(n * 3);
-  const normals   = new Float32Array(n * 3);
-  const parts     = new Float32Array(n);
-  for (let i = 0; i < n; i++){
-    const o = i * stride;
-    positions[i*3+0] = f[o+0]; positions[i*3+1] = f[o+1]; positions[i*3+2] = f[o+2];
-    normals[i*3+0] = f[o+3]; normals[i*3+1] = f[o+4]; normals[i*3+2] = f[o+5];
-    parts[i] = f[o+6];
-  }
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  g.setAttribute('normal',   new THREE.BufferAttribute(normals, 3));
-  g.setAttribute('aPart',    new THREE.BufferAttribute(parts, 1));
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  g.setAttribute('aPart', new THREE.Uint8BufferAttribute(parts, 1));
+  g.setIndex(indices);
   return g;
 }
 
@@ -159,96 +144,42 @@ export const amenityGeometryBuilders = Object.freeze({
   buildLighthouseGeom,
 });
 
-/**
- * Build the detailed tree THREE.BufferGeometry consumed by the forest system.
- * Produces position, normal, and aPart attributes where aPart identifies lower
- * canopy, upper canopy, and trunk regions for the tree shader.
- */
-export function makeTreeGeometry(){
-  const verts = []; // [x,y,z, nx,ny,nz, part]   part: 0 lower 1 upper 2 trunk
-  /**
-   * Append one tree triangle with a shared normal and canopy/trunk part marker.
-   */
-  function tri(a, b, c, n, part){
-    verts.push(a[0],a[1],a[2], n[0],n[1],n[2], part,
-               b[0],b[1],b[2], n[0],n[1],n[2], part,
-               c[0],c[1],c[2], n[0],n[1],n[2], part);
-  }
-  /**
-   * Append two triangles forming one tree quad with the same part marker.
-   */
-  function quad(a, b, c, d, n, part){ tri(a,b,c,n,part); tri(a,c,d,n,part); }
-  /**
-   * Compute a normalized face normal for tree canopy and trunk triangles.
-   */
-  function nrm(a, b, c){
-    const ax = b[0]-a[0], ay = b[1]-a[1], az = b[2]-a[2];
-    const bx = c[0]-a[0], by = c[1]-a[1], bz = c[2]-a[2];
-    let nx = ay*bz - az*by;
-    let ny = az*bx - ax*bz;
-    let nz = ax*by - ay*bx;
-    const L = Math.hypot(nx, ny, nz) || 1;
-    return [nx/L, ny/L, nz/L];
-  }
-
-  const SIDES = 6;
-  /**
-   * Generate a six-sided horizontal ring used to shape the conifer canopy.
-   */
-  function ring(z, r){
-    const out = [];
-    for (let i = 0; i < SIDES; i++){
-      const a = i / SIDES * Math.PI * 2;
-      out.push([Math.cos(a) * r, Math.sin(a) * r, z]);
-    }
-    return out;
-  }
-
-  // Lower cone: ring at z=0.05 (radius 1.0), peak at z=0.55 (radius 0.55)
-  const lowerBase = ring(0.05, 1.0);
-  const lowerPeak = ring(0.55, 0.55);
-  // Upper cone: ring at z=0.50 (radius 0.65), peak at z=1.0
-  const upperBase = ring(0.50, 0.65);
-  const upperPeakP = [0, 0, 1.0];
-
-  for (let i = 0; i < SIDES; i++){
-    const j = (i + 1) % SIDES;
-    // lower skirt: trapezoidal side
-    {
-      const a = lowerBase[i], b = lowerBase[j];
-      const c = lowerPeak[j], d = lowerPeak[i];
-      quad(a, b, c, d, nrm(a, b, c), 0);
-    }
-    // upper cone side (peak-to-ring)
-    {
-      const a = upperBase[i], b = upperBase[j], p = upperPeakP;
-      tri(a, b, p, nrm(a, b, p), 1);
+// Two staggered pentagons, a crown tip and a tapered triangular trunk.
+// The shader sets the ring heights and spreads separately for every tree.
+export function makeTreeGeometry() {
+  const points = [], faces = [];
+  for (let ring = 0; ring < 2; ring++) {
+    for (let i = 0; i < 5; i++) {
+      const a = i * 2 * Math.PI / 5 + ring * 0.34;
+      const r = i === 2 ? 0.84 : i === 4 ? 0.92 : 1;
+      points.push(r * Math.cos(a), r * Math.sin(a), ring * 0.5);
     }
   }
-  // small trunk box (square cross-section, radius 0.07, height 0.05 below lowest ring)
-  const tr = 0.07, t0 = -0.10, t1 = 0.06;
-  const t000=[-tr,-tr,t0], t100=[tr,-tr,t0], t110=[tr,tr,t0], t010=[-tr,tr,t0];
-  const t001=[-tr,-tr,t1], t101=[tr,-tr,t1], t111=[tr,tr,t1], t011=[-tr,tr,t1];
-  quad(t000,t100,t101,t001, [0,-1,0], 2);
-  quad(t100,t110,t111,t101, [1,0,0],  2);
-  quad(t110,t010,t011,t111, [0,1,0],  2);
-  quad(t010,t000,t001,t011, [-1,0,0], 2);
-
-  const stride = 7;
-  const f = new Float32Array(verts);
-  const n = f.length / stride;
-  const positions = new Float32Array(n * 3);
-  const normals   = new Float32Array(n * 3);
-  const parts     = new Float32Array(n);
-  for (let i = 0; i < n; i++){
-    const o = i * stride;
-    positions[i*3+0] = f[o+0]; positions[i*3+1] = f[o+1]; positions[i*3+2] = f[o+2];
-    normals[i*3+0]   = f[o+3]; normals[i*3+1]   = f[o+4]; normals[i*3+2]   = f[o+5];
-    parts[i] = f[o+6];
+  points.push(0.14, -0.08, 1);
+  for (let i = 0; i < 5; i++) {
+    const j = (i + 1) % 5;
+    faces.push(i, j, i + 5, j, j + 5, i + 5, i + 5, j + 5, 10);
   }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  g.setAttribute('normal',   new THREE.BufferAttribute(normals, 3));
-  g.setAttribute('aPart',    new THREE.BufferAttribute(parts, 1));
-  return g;
+  points.push(1, 0, -0.15, -0.5, 0.866, -0.15, -0.5, -0.866, -0.15, 0, 0, 0.8);
+  faces.push(11, 12, 14, 12, 13, 14, 13, 11, 14);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+  geometry.setAttribute('aPart', new THREE.Uint8BufferAttribute(new Uint8Array(15).fill(1, 11), 1));
+  geometry.setIndex(faces);
+  return geometry;
+}
+
+export function buildTreeInstances(tree, bin) {
+  const geometry = new THREE.InstancedBufferGeometry();
+  geometry.setIndex(tree.index);
+  for (const name of ['position', 'aPart']) geometry.setAttribute(name, tree.getAttribute(name));
+  let bytes = 0;
+  for (const [name, width] of Object.entries(TREE_ATTRIBUTES)) {
+    const array = bin[name];
+    const used = array.subarray(0, bin.instanceCount * width);
+    geometry.setAttribute(name, new THREE.InstancedBufferAttribute(used, width, array instanceof Uint8Array));
+    bytes += array.byteLength;
+  }
+  geometry.instanceCount = bin.instanceCount;
+  return { geometry, bytes };
 }

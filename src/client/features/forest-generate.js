@@ -2,26 +2,20 @@
 import { parseForestBuffer } from './forest-parse.js';
 import { couldBeBlocked, isBlocked } from '../core/obstacles-query.js';
 
-const TREE_PAL = [
-  [0.12, 0.22, 0.12],
-  [0.13, 0.22, 0.12],
-  [0.13, 0.23, 0.12],
-  [0.12, 0.21, 0.11],
-];
-const TREE_PAL_DARK = [
-  [0.07, 0.15, 0.08],
-  [0.08, 0.15, 0.08],
-  [0.08, 0.16, 0.09],
-  [0.07, 0.14, 0.07],
-];
+// TRE2 species are altitude bands. Use them to bias mixed stands, keeping
+// smaller birches towards the tree line. Colours are linear RGB bytes.
+const SPRUCE = [31, 67, 47];
+const PINE = [53, 82, 43];
+const BIRCH = [73, 101, 43];
 const TREE_ASPECT = [0.30, 0.36, 0.55, 0.40];
 
+export const TREES_PER_SEED = 20;
+
 // Stable across pack boundaries when called with the original seed ID.
-function jh(a, b) {
-  let x = (a * 374761393 ^ b * 668265263) | 0;
-  x = (x ^ (x >>> 13)) * 1274126177 | 0;
-  x = x ^ (x >>> 16);
-  return ((x >>> 0) / 0xffffffff) * 2.0 - 1.0;
+function scatter(value) {
+  value = Math.imul(value ^ (value >>> 16), 0x7feb352d);
+  value = Math.imul(value ^ (value >>> 15), 0x846ca68b);
+  return value ^ (value >>> 16);
 }
 
 /** Expand one cell into transferable attribute arrays. TIN footprints reject
@@ -33,12 +27,13 @@ export function generateForestCell({
   const m = indices.length;
   const M = m * density;
   const nx = Math.ceil(Math.sqrt(density));
+  const ny = Math.ceil(density / nx);
   let excludedSeeds = 0, culled = 0, isBlockedCalls = 0, seedsSkippedByPrecheck = 0;
   const iPos     = new Float32Array(M * 3);
   const iSize    = new Float32Array(M * 2);
   const iRot     = new Float32Array(M);
-  const iCanopyA = new Float32Array(M * 3);
-  const iCanopyB = new Float32Array(M * 3);
+  const iFoliage = new Uint8Array(M * 4);
+  const iProfile = new Uint8Array(M * 4);
   let bxMin = Infinity, byMin = Infinity, bxMax = -Infinity, byMax = -Infinity;
   let maxH = 0;
   let wi = 0;
@@ -61,23 +56,29 @@ export function generateForestCell({
     const d01 = records.d01[seedIdx];
     const d11 = records.d11[seedIdx];
     const aspect = TREE_ASPECT[sp] || 0.4;
-    const A = TREE_PAL[sp] || TREE_PAL[0];
-    const B = TREE_PAL_DARK[sp] || TREE_PAL_DARK[0];
+    const stand = cj / 255;
     const seedCouldBlock = obstacleState && couldBeBlocked(obstacleState, cx0, cy0);
     if (obstacleState) {
       isBlockedCalls++;
       if (!seedCouldBlock) seedsSkippedByPrecheck++;
     }
-    const theta = jh(jitterId, 9991) * Math.PI;
+    // The precheck spans a whole road cell beyond the seed. If the
+    // crown cannot reach that far, there is no need to sample roads per pixel.
+    const checkRoad = !obstacleState?.roads || seedCouldBlock ||
+      obstacleState.roads.cellSize < quadMetres + h0 + 2;
+    const key = scatter(jitterId + 1);
+    const theta = key * (Math.PI / 0x80000000);
     const ct = Math.cos(theta), st = Math.sin(theta);
-    const offU = jh(jitterId, 9992) * 0.45;
-    const offV = jh(jitterId, 9993) * 0.45;
+    const offU = ((key & 255) / 255 - 0.5) * 0.32;
+    const offV = (((key >>> 8) & 255) / 255 - 0.5) * 0.32;
     for (let s = 0; s < density; s++) {
       const sx = s % nx, sy = (s / nx) | 0;
       const baseU = (sx + 0.5) / nx - 0.5;
-      const baseV = (sy + 0.5) / nx - 0.5;
-      const ru = jh(jitterId, s * 2 + 1) * (0.5 / nx) * 0.95;
-      const rv = jh(jitterId, s * 2 + 2) * (0.5 / nx) * 0.95;
+      const baseV = (sy + 0.5) / ny - 0.5;
+      // Two bytes of position jitter and a 16-bit yaw per planting slot.
+      const bits = scatter(key + Math.imul(s + 1, 0x9e3779b9));
+      const ru = ((bits & 255) / 255 - 0.5) * (0.95 / nx);
+      const rv = (((bits >>> 8) & 255) / 255 - 0.5) * (0.95 / ny);
       const u = baseU + ru;
       const v = baseV + rv;
       const u2 =  ct * u - st * v;
@@ -94,29 +95,34 @@ export function generateForestCell({
                + (d10 *      fu  * (1 - fv))
                + (d01 * (1 - fu) *      fv )
                + (d11 *      fu  *      fv );
-      const rh1 = jh(jitterId, 100 + s);
-      const rh3 = jh(jitterId, 300 + s);
-      const sizeJitter = Math.max(0, Math.min(1, sj / 255 + rh1 * 0.20));
-      const rJit = 0.80 + sizeJitter * 0.35;
-      const hJit = 0.85 + sizeJitter * 0.25;
-      const radius = Math.max(0.6, h0 * aspect * rJit);
-      const height = Math.max(2.0, h0 * hJit);
-      iPos[wi*3+0] = cx;
+      const look = scatter(bits);
+      const size = (look & 255) / 127.5 - 1;
+      const shape = ((look >>> 8) & 255) / 127.5 - 1;
+      const tone = ((look >>> 16) & 255) / 127.5 - 1;
+      const mix = 0.60 * (look >>> 24) / 255 + 0.40 * stand;
+      const birch = mix > (sp >= 2 ? 0.48 : 0.70);
+      const pine = !birch && mix > (sp >= 2 ? 0.26 : 0.44);
+      const tint = birch ? BIRCH : pine ? PINE : SPRUCE;
+      const growth = (0.96 + 0.18 * sj / 255 + 0.19 * size) * (size < -0.65 ? 0.79 : 1);
+      const radius = h0 * aspect * growth * (birch ? 1.30 : pine ? 1.14 : 1.07);
+      iPos[wi*3] = cx;
       iPos[wi*3+1] = cy;
       iPos[wi*3+2] = bz0 + dz - sink;
-      iSize[wi*2+0] = radius;
+      iSize[wi*2] = Math.max(0.6, radius);
+      const height = Math.max(2, h0 * growth * (birch ? 0.88 : 1));
       iSize[wi*2+1] = height;
-      iRot[wi] = (cj / 255.0 + rh3 * 0.5) * Math.PI * 2.0;
-      const jLum = jh(jitterId, 401 + s) * 0.05;
-      const jR   = jh(jitterId, 411 + s) * 0.025;
-      const jG   = jh(jitterId, 421 + s) * 0.035;
-      const jB   = jh(jitterId, 431 + s) * 0.025;
-      iCanopyA[wi*3+0] = Math.max(0.04, Math.min(0.5, A[0] + jLum + jR));
-      iCanopyA[wi*3+1] = Math.max(0.04, Math.min(0.5, A[1] + jLum + jG));
-      iCanopyA[wi*3+2] = Math.max(0.04, Math.min(0.5, A[2] + jLum + jB));
-      iCanopyB[wi*3+0] = Math.max(0.03, Math.min(0.4, B[0] + jLum + jR));
-      iCanopyB[wi*3+1] = Math.max(0.03, Math.min(0.4, B[1] + jLum + jG));
-      iCanopyB[wi*3+2] = Math.max(0.03, Math.min(0.4, B[2] + jLum + jB));
+      iRot[wi] = (bits >>> 16) * (Math.PI * 2 / 65536);
+      const light = 0.94 + tone * 0.21 + 0.10 * stand;
+      const p = wi * 4;
+      iFoliage[p] = tint[0] * light + 6 * shape;
+      iFoliage[p+1] = tint[1] * light;
+      iFoliage[p+2] = tint[2] * light - 4 * shape;
+      iFoliage[p+3] = checkRoad ? 255 : 0;
+      // Lower and shoulder heights, then the radii of those two rings.
+      iProfile[p] = (birch ? 56 : pine ? 75 : 25) + 16 * shape;
+      iProfile[p+1] = (birch ? 173 : pine ? 181 : 134) + 15 * shape;
+      iProfile[p+2] = birch ? 164 + 17 * shape : pine ? 225 + 22 * shape : 255;
+      iProfile[p+3] = birch ? 255 : pine ? 163 + 24 * shape : 124 + 19 * shape;
       if (cx < bxMin) bxMin = cx; if (cy < byMin) byMin = cy;
       if (cx > bxMax) bxMax = cx; if (cy > byMax) byMax = cy;
       if (height > maxH) maxH = height;
@@ -130,7 +136,7 @@ export function generateForestCell({
     const cellCx = (bxMin + bxMax) / 2;
     const cellCy = (byMin + byMax) / 2;
     const radius = Math.hypot(bxMax - cellCx, byMax - cellCy) + 30;
-    bin = { cellCx, cellCy, radius, maxH, instanceCount: wi, seedCount: m, iPos, iSize, iRot, iCanopyA, iCanopyB };
+    bin = { cellCx, cellCy, radius, maxH, instanceCount: wi, seedCount: m, iPos, iSize, iRot, iFoliage, iProfile };
   }
   return { bin, excludedSeeds, culled, isBlockedCalls, seedsSkippedByPrecheck };
 }
@@ -143,7 +149,7 @@ export function generateForestBins({
   obstacleState,
   onBin,
   onProgress = () => {},
-  K_TREES = 16,
+  K_TREES = TREES_PER_SEED,
   QUAD_M,
   BASE_SINK = 1.2,
 } = {}) {

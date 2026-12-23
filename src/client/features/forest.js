@@ -9,7 +9,7 @@ import {
 import { computeFadeRange } from '../core/lod-fade.js';
 import { nearbyCells, trimCells } from './forest-stream.js';
 import { readAsset } from '../core/load.js';
-import { FWR_BIN, FWR_ERROR, FWR_READY, FWS_GENERATE, FWS_INIT } from './forest-protocol.js?v=2';
+import { FWR_BIN, FWR_ERROR, FWR_READY, FWS_GENERATE, FWS_INIT } from './forest-protocol.js?v=3';
 
 const NULL_PROGRESS = {
   start() {}, update() {}, finish() {}, error() {},
@@ -56,7 +56,7 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
   const canopy = new Map();
   const pending = new Set();
   let wanted = new Map(), cover = new Map();
-  let treeGeom, treeMaterial, canopyMaterial;
+  let treeGeom, treeMaterial, canopyMaterial, buildTreeInstances;
   let index, base, worker, deadline, busy, initialized = false;
   let treeEnabled = false, canopyEnabled = false, canopyError = false;
   let last, progressText, lastCoverText;
@@ -130,9 +130,8 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
     progress.start('trees', 'Nearby trees');
     report();
     try {
-      // The old worker expected a single regional seed buffer. Give the
-      // cell-streaming protocol its own URL, including inside the worker.
-      const active = worker = new Worker(new URL('../workers/forest-worker.js?v=2', import.meta.url), { type: 'module' });
+      // Bump the worker URL when the transferred instance layout changes.
+      const active = worker = new Worker(new URL('../workers/forest-worker.js?v=3', import.meta.url), { type: 'module' });
       deadline = setTimeout(() => failWorker(new Error('Worker startup timed out')), 15000);
       active.onerror = event => {
         event.preventDefault();
@@ -148,6 +147,7 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
               obstacles?.ready,
             ]);
             if (active !== worker) return;
+            buildTreeInstances = builders.buildTreeInstances;
             treeGeom ??= builders.makeTreeGeometry();
             treeMaterial ??= materials.createTreeMaterial(treeUniforms);
             worker.postMessage({ type: FWS_INIT, base, obstacles: snapshot ?? null });
@@ -173,14 +173,7 @@ export function createForestSystem({ indexUrl, roadTerrain, invalidate = () => {
   }
 
   function makeCell(bin) {
-    const ig = new THREE.InstancedBufferGeometry();
-    for (const name of ['position', 'normal', 'aPart']) ig.setAttribute(name, treeGeom.getAttribute(name));
-    let bytes = 0;
-    for (const [name, width] of Object.entries({ iPos: 3, iSize: 2, iRot: 1, iCanopyA: 3, iCanopyB: 3 })) {
-      ig.setAttribute(name, new THREE.InstancedBufferAttribute(bin[name], width));
-      bytes += bin[name].byteLength;
-    }
-    ig.instanceCount = bin.instanceCount;
+    const { geometry: ig, bytes } = buildTreeInstances(treeGeom, bin);
     const mesh = new THREE.Mesh(ig, treeMaterial);
     mesh.frustumCulled = false;
     mesh.renderOrder = 1;

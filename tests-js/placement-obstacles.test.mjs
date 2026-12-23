@@ -64,3 +64,20 @@ test('forest placement waits for both indexes and supports worker restarts', asy
   snapshot.roads.segAx[0] = 10;
   assert.equal((await service.ready).roads.segAx[0], 0);
 });
+
+
+test('placement includes road margins and rotated building corners in adjacent cells', () => {
+  const roads = makeSingleRoadGrid();
+  assert.equal(isBlocked({ roads }, 50, -8), true);
+  assert.equal(isBlocked({ roads }, 50, -8.1), false);
+  assert.equal(isBlocked({ roads }, 106, 0), true);
+  roads.segAy[0] = roads.segBy[0] = 93.4;
+  assert.equal(isBlocked({ roads }, 50, 101), true);
+  assert.equal(isBlocked({ roads }, 50, 101.5), false);
+
+  const records = { cx: [0], cy: [0], width: [10], length: [10], angle: [Math.PI / 4] };
+  const buildings = buildBuildingGrid(records, 1, 15);
+  assert.equal(isBlocked({ buildings }, 9.1, 0), true);
+  assert.equal(isBlocked({ buildings }, 9.3, 0), false);
+  assert.equal(isBlocked({ buildings }, 6.6, 6.6), false);
+});

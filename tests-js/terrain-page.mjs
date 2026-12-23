@@ -6,15 +6,16 @@ import {chromium} from 'playwright';
 export async function terrainPage(t,tx,ty,size,folder) {
   const key=tx+'_'+ty;
   const server=createServer(async(req,res)=>{
+    const path = req.url.split('?')[0];
     if (req.url==='/') {
       res.setHeader('Content-Type','text/html');
-      return res.end('<script type="importmap">{"imports":{"three":"/vendor/three-0.160.0/build/three.module.min.js"}}</script>');
+      return res.end('<script type="importmap">{"imports":{"three":"/vendor/three-0.160.0/build/three.module.min.js","three/addons/":"/vendor/three-0.160.0/examples/jsm/"}}</script>');
     }
     if (req.url==='/'+folder+'/index.json') {
       return res.end(JSON.stringify({version:1,size,level:6,tiles:[key]}));
     }
     if (req.url==='/favicon.ico') { res.writeHead(204); return res.end(); }
-    if (/^\/(src\/client|vendor)\/[\w.\/-]+\.js$/.test(req.url) && !req.url.includes('..')) {
+    if (/^\/(src\/client|vendor)\/[\w.\/-]+\.js$/.test(path) && !req.url.includes('..')) {
       res.setHeader('Content-Type','text/javascript');
     } else if (req.url==='/'+folder+'/6/'+tx+'/'+ty+'.png') {
       res.setHeader('Content-Type','image/png');
@@ -22,7 +23,7 @@ export async function terrainPage(t,tx,ty,size,folder) {
       res.writeHead(404);
       return res.end();
     }
-    try { res.end(await readFile(req.url.slice(1))); }
+    try { res.end(await readFile(path.slice(1))); }
     catch { res.writeHead(404); res.end(); }
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));

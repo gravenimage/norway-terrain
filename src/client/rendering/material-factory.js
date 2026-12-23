@@ -49,6 +49,7 @@ export function createBuildingMaterial(uniforms) {
     uniforms,
     vertexShader: buildingVertexShader,
     fragmentShader: buildingFragmentShader,
+    extensions: { derivatives: true },
     transparent: true,
     depthWrite: true,
   });
