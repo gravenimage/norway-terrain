@@ -12,7 +12,8 @@ From the repository root, run `python serve.py` with Python 3.10+ or `uv run ser
 
 - Left-drag to pan, right-drag to orbit and scroll to zoom. The camera position survives reloads.
 - **Adaptive resolution while moving** lowers resolution in two steps, down to 75% on each axis, if frame times stay high. It restores full resolution when you stop. Disable it under Controls for a fixed resolution.
-- **Controls → Hillside ink** sets the strength of slope hatching and ridge outlines. It defaults to 75%. Set it to 0% for the original shading. Bedrock and Quaternary views hide the ink.
+- **Controls → Ground detail** blends grass, moss and heath into open terrain. The patterns are illustrative. Set it to 0% to restore plain elevation colours.
+- **Controls → Hillside ink** sets the strength of slope hatching and ridge outlines. It defaults to 75%. Set it to 0% to hide the ink. Bedrock and Quaternary views hide the ink.
 - Zoom in for mixed woodland and buildings. Timber siding, windows and roof details fade in as you get closer. On first run, the server prepares reusable forest packs in `.viewer-cache/` while terrain loads.
 - Select a route and endpoint in Road Trip to go directly to a road. The two routes are Mekjarvik–Egersund and Ålgård–Byrkjedalstunet.
 - Turn on a geology layer and click terrain to identify it. Use the blend slider to see the underlying landscape.

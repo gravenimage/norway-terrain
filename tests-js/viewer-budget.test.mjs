@@ -36,6 +36,19 @@ test('debug drive streams nearby scenery and reports all rendering passes', asyn
       null, {timeout:6000});
     const result = await page.evaluate(() => window.__viewer.performance.benchmark());
     assert.equal(result.cancelled, false);
+    const controls = await page.evaluate(() => {
+      const tile = __viewer.scene.children.find(m => m.material?.uniforms?.uGroundPattern);
+      const { uGroundDetail, uGroundPattern } = tile.material.uniforms;
+      const slider = document.getElementById('ground');
+      const values = [uGroundPattern.value.image.width, uGroundDetail.value];
+      for (const amount of [0, 75]) {
+        slider.value = amount;
+        slider.dispatchEvent(new Event('input'));
+        values.push(uGroundDetail.value, document.getElementById('groundv').textContent);
+      }
+      return values;
+    });
+    assert.deepEqual(controls, [256, 0.75, 0, '0%', 0.75, '75%']);
     assert.equal(result.stats.cpu.samples, 300);
     assert.ok(result.stats.calls.median > 2);
     assert.ok(result.stats.triangles.median > 0);

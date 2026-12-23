@@ -32,6 +32,7 @@ import { createFrustumCuller } from './rendering/frustum-culler.js';
 import { createTerrainLodRenderer } from './terrain/terrain-lod.js';
 import { createRoadTerrain } from './terrain/road-terrain.js';
 import { startRenderLoop } from './rendering/render-loop.js';
+import { createGroundPattern } from './rendering/ground-pattern.js';
 import { createRidgeInk } from './rendering/ridge-ink.js';
 import {
   createBuildingMaterial,
@@ -158,6 +159,7 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
   // uniforms in response to state changes.
   const appState = createAppState({
     exag: DEFAULT_EXAGGERATION,
+    ground: (document.getElementById(SLIDER_IDS.ground)?.valueAsNumber ?? 0) / 100,
     ink: (document.getElementById(SLIDER_IDS.ink)?.valueAsNumber ?? 0) / 100,
     ssePx: DEFAULT_SSE_PX,
     segments: DEFAULT_SEGMENTS,
@@ -326,6 +328,8 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
 
   // Shared contour uniforms — same sharing pattern as geology.
   const contourUniforms = createSharedContourUniforms(THREE);
+  const groundDetail = { value: 0 };
+  const groundPattern = { value: null };
   const hillsideInk = { value: appState.get('ink') };
   const ridges = createRidgeInk(THREE, renderer);
   
@@ -359,6 +363,8 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
         uQuatPalN:    geoUniforms.uQuatPalN,
         uGeoBBox:     geoUniforms.uGeoBBox,
         uGeoOpacity:  geoUniforms.uGeoOpacity,
+        uGroundDetail: groundDetail,
+        uGroundPattern: groundPattern,
         uHillsideInk: hillsideInk,
         ...ridges.uniforms,
         // contour overlay (shared-by-reference):
@@ -601,6 +607,10 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
         geologySystem.setOpacity(value);
         break;
       }
+      case 'ground': {
+        if (groundPattern.value) groundDetail.value = value;
+        break;
+      }
       case 'ink': {
         hillsideInk.value = value;
         break;
@@ -684,4 +694,11 @@ async function _initializeViewerImpl({ THREE, MapControls }) {
     getBldRange: () => appState.get('buildingRange'),
     tileCache, renderer, scene, compass,
   });
+
+  // Pattern preparation yields to startup and installs one shared texture.
+  createGroundPattern(THREE).then(texture => {
+    groundPattern.value = texture;
+    groundDetail.value = appState.get('ground');
+    invalidate();
+  }).catch(error => console.warn('Ground detail unavailable', error));
 }

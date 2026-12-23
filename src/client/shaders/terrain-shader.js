@@ -1,6 +1,7 @@
 /**
  * @file Shader string templates for terrain height sampling, elevation coloring, geology overlays, contours, roads, and fog.
  */
+import { groundGLSL } from './ground-glsl.js';
 import { heightDecoderGLSL } from '../terrain/height-contract.js';
 
 /**
@@ -128,6 +129,7 @@ float _distSegSquared(vec2 p, vec2 a, vec2 b){
   vec2 delta = p - (a + d * t);
   return dot(delta, delta);
 }
+${groundGLSL}
 vec3 ramp(float zReal){
   // Rogaland palette: emerald coastal forest → mossy heath → dark upland heath.
   // No tans/golds — Norwegian uplands are heather/crowberry/peat, not dry grass.
@@ -232,6 +234,9 @@ void main(){
   float slope = 1.0 - clamp(N.z, 0.0, 1.0);
 
   vec3 base = ramp(zReal);
+  if (uGroundDetail > 0.0 && uBedShow < 0.5 && uQuatShow < 0.5) {
+    base = groundPaint(base, slope, vH / max(uExag, 0.001));
+  }
 
   // Bare granite on steep terrain. Rogaland granite is pale cool grey, almost
   // off-white where freshly exposed, slightly darker/lichen-mottled lower down.
